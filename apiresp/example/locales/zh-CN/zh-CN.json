@@ -1,0 +1,6 @@
+{
+    "error.invalid_param": "参数校验失败",
+    "error.user_not_found": "用户不存在",
+    "error.db_error": "操作失败",
+    "error.balance_insufficient": "余额不足，需要 %.2f 元"
+}

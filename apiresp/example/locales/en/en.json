@@ -1,0 +1,6 @@
+{
+    "error.invalid_param": "Invalid parameter",
+    "error.user_not_found": "User not found",
+    "error.db_error": "Database operation failed",
+    "error.balance_insufficient": "Insufficient balance, requires %.2f"
+}
