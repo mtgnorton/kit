@@ -1,0 +1,163 @@
+# kit
+
+内部 Go 工具库，提供项目开发中常用的基础组件。
+
+## 包含组件
+
+| 包 | 说明 |
+|---|------|
+| `apperr` | 业务错误模型，支持错误码 + 原因链 |
+| `apiresp` | 统一 API 响应结构，自动映射错误码到 HTTP 状态码，支持 i18n |
+| `chain` | 中间件链，类似 HTTP middleware 的通用实现 |
+| `gormx` | GORM 连接封装，支持 MySQL / PostgreSQL / SQLite，内置日志适配 |
+| `redisx` | Redis 客户端封装，内置日志 Hook |
+| `redislock` | 基于 Redis 的分布式锁，支持自动续期、自旋等待 |
+| `i18n` | 国际化支持，基于 JSON 文件的多语言翻译 |
+
+## 引入方式
+
+### 1. 配置 GOPRIVATE
+
+将 `gitlab.fx696.com` 加入 `GOPRIVATE`，跳过公共代理和校验：
+
+```bash
+go env -w GOPRIVATE=gitlab.fx696.com
+```
+
+### 2. 配置 Git 认证
+
+**SSH 方式（推荐）：**
+
+确保本机已添加 GitLab SSH Key，然后修改 `~/.gitconfig`：
+
+```ini
+[url "git@gitlab.fx696.com:"]
+    insteadOf = https://gitlab.fx696.com/
+```
+
+**HTTPS + Token 方式：**
+
+在 GitLab 生成 Personal Access Token（勾选 `read_repository`），写入 `~/.gitconfig`：
+
+```ini
+[url "https://oauth2:<your-token>@gitlab.fx696.com/"]
+    insteadOf = https://gitlab.fx696.com/
+```
+
+### 3. 安装
+
+```bash
+go get gitlab.fx696.com/trade/kit@latest
+```
+
+按需引入子包：
+
+```go
+import (
+    "gitlab.fx696.com/trade/kit/apperr"
+    "gitlab.fx696.com/trade/kit/apiresp"
+    "gitlab.fx696.com/trade/kit/chain"
+    "gitlab.fx696.com/trade/kit/gormx"
+    "gitlab.fx696.com/trade/kit/redisx"
+    "gitlab.fx696.com/trade/kit/redislock"
+    "gitlab.fx696.com/trade/kit/i18n"
+)
+```
+
+## 快速上手
+
+### apperr — 业务错误
+
+```go
+// 定义错误码，前三位对应 HTTP 状态码
+const (
+    CodeNotFound   apperr.Code = 404001
+    CodeBadRequest apperr.Code = 400001
+)
+
+// 创建带错误码的错误
+err := apperr.New(CodeNotFound)
+
+// 包装底层错误
+err = apperr.Wrap(CodeBadRequest, fmt.Errorf("missing field: name"))
+
+// 提取错误码
+code, ok := apperr.CodeOf(err)
+```
+
+### apiresp — 统一响应
+
+```go
+r := apiresp.NewRenderer()
+
+// 在 HTTP handler 中使用
+func handler(w http.ResponseWriter, req *http.Request) {
+    data, err := service.Do(req.Context())
+    status, resp := apiresp.Result(r, req.Context(), data, err)
+    w.WriteHeader(status)
+    json.NewEncoder(w).Encode(resp)
+}
+```
+
+响应格式：
+
+```json
+{
+    "code": 0,
+    "msg": "success",
+    "data": {},
+    "trace_id": "xxx"
+}
+```
+
+### redislock — 分布式锁
+
+```go
+mutex := redislock.NewMutex(redisClient)
+
+lock, err := mutex.Lock(ctx, "order:123", 10*time.Second,
+    redislock.WithAutoRefresh(),            // 自动续期
+    redislock.WithRetryDelay(time.Second),  // 自旋等待
+)
+if err != nil {
+    // 获取锁失败
+}
+defer lock.Unlock(ctx)
+
+// 执行业务逻辑 ...
+```
+
+### chain — 中间件链
+
+```go
+logging := func(next chain.Job) chain.Job {
+    return func(ctx context.Context) error {
+        log.Println("start")
+        err := next(ctx)
+        log.Println("end", err)
+        return err
+    }
+}
+
+pipeline := chain.New(logging, authMiddleware)
+execute := pipeline.Finally(func(ctx context.Context) error {
+    // 核心业务
+    return nil
+})
+execute(ctx)
+```
+
+## 版本管理
+
+推送代码后打 tag 发版：
+
+```bash
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+其他项目指定版本引入：
+
+```bash
+go get gitlab.fx696.com/trade/kit@v0.1.0
+```

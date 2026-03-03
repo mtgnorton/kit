@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/mtgnorton/k/chain"
+	"gitlab.fx696.com/trade/kit/chain"
 )
 
 // key 用于 context 的键，防止冲突

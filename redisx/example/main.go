@@ -7,7 +7,7 @@ import (
 	"log/slog"
 	"os"
 
-	"github.com/mtgnorton/k/redisx"
+	"gitlab.fx696.com/trade/kit/redisx"
 )
 
 // SlogAdapter 使用 slog 实现 redisx.ContextLogger 接口
@@ -64,7 +64,7 @@ func main() {
 	}
 	defer client.Close()
 
-	fmt.Println("=== Redis 连接成功 ===\n")
+	fmt.Println("=== Redis 连接成功 ===")
 
 	ctx := context.Background()
 

@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/mtgnorton/k/redislock"
+	"gitlab.fx696.com/trade/kit/redislock"
 	"github.com/redis/go-redis/v9"
 )
 

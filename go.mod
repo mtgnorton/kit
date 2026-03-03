@@ -1,4 +1,4 @@
-module github.com/mtgnorton/k
+module gitlab.fx696.com/trade/kit
 
 go 1.23.9
 

@@ -6,25 +6,28 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"sync/atomic"
 
 	"github.com/cockroachdb/errors"
-	"github.com/mtgnorton/k/apiresp"
-	"github.com/mtgnorton/k/i18n"
+	"gitlab.fx696.com/trade/kit/apiresp"
+	"gitlab.fx696.com/trade/kit/apperr"
+	"gitlab.fx696.com/trade/kit/i18n"
 )
 
 //go:embed locales
 var localesFS embed.FS
 
-// 预定义业务错误 (Sentinel Errors)
-// Key 对应翻译文件中的 key
-var (
-	ErrInvalidParam = apiresp.NewErr(40001, "error.invalid_param")
-	ErrUserNotFound = apiresp.NewErr(40004, "error.user_not_found")
-	ErrDBError      = apiresp.NewErr(50001, "error.db_error")
+// 业务级错误码（项目特有）
+const (
+	CodeUserNotFound        apperr.Code = 404001
+	CodeBalanceInsufficient apperr.Code = 400005
 )
 
-// 模拟的底层错误
-var ErrDBConnectionFailed = errors.New("database connection failed")
+// bizCatalog 项目特有的错误目录
+var bizCatalog = apiresp.MapCatalog{
+	CodeUserNotFound:        {MessageKey: "error.user_not_found"},
+	CodeBalanceInsufficient: {MessageKey: "error.balance_insufficient"},
+}
 
 // User 示例响应数据
 type User struct {
@@ -33,125 +36,145 @@ type User struct {
 	Email string `json:"email"`
 }
 
+// traceIDKey 是 context 中存储 trace_id 的 key 类型。
+type traceIDKey struct{}
+
 func main() {
-	// 1. 初始化 i18n
-	store := i18n.New(i18n.LangZhCN)
-	if err := store.Load(localesFS, "locales"); err != nil {
-		fmt.Printf("Failed to load locales: %v\n", err)
-		// 继续运行，使用 key 作为兜底
-	}
+	store := initI18n()
 
-	// 2. 注入翻译器 (核心：将 i18n.Store.T 传给 apiresp)
-	apiresp.SetTranslator(store.T)
+	var systemLogCount int32
+	renderer := setupAPIResp(store, &systemLogCount)
 
-	// 3. 设置 TraceID 获取函数
-	apiresp.SetTraceIDFetcher(func(ctx context.Context) string {
-		if traceID, ok := ctx.Value("trace_id").(string); ok {
-			return traceID
-		}
-		return ""
-	})
+	ctxZh := newRequestContext(store, i18n.LangZhCN, "req-zh-001")
+	ctxEn := newRequestContext(store, i18n.LangEn, "req-en-001")
 
-	// 4. 设置系统错误日志记录器
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	apiresp.SetErrorLogger(func(ctx context.Context, err error) {
-		// 使用 cockroachdb/errors 获取完整错误链和堆栈
-		// %+v 会打印所有 wrapped 层的堆栈信息
-		logger.ErrorContext(ctx, "system error",
-			slog.String("error", err.Error()),
-			slog.String("cause_stack", fmt.Sprintf("%+v", err)), // 底层根因堆栈
-		)
-	})
+	fmt.Println("=== apiresp 场景演示 ===")
 
-	fmt.Println("=== apiresp 多语言示例 ===\n")
+	caseBusinessByCatalog(renderer, ctxZh, ctxEn)
+	caseMessageOverrideWithArgs(renderer, ctxZh, ctxEn)
+	caseCommonErrors(renderer, ctxZh)
+	caseSystemErrorWithCause(renderer, ctxZh, &systemLogCount)
+	caseSuccess(renderer, ctxZh)
+	casePlainErrorFallback(renderer, ctxZh, &systemLogCount)
 
-	// -------------------------
-	// Case 1: 中文环境
-	// -------------------------
-	fmt.Println(">>> Case 1: 中文环境 (zh-CN)")
-	ctxZh := context.WithValue(context.Background(), "trace_id", "req-zh-001")
-	ctxZh = store.WithLang(ctxZh, i18n.LangZhCN)
-
-	status, resp := apiresp.Result[any](ctxZh, nil, ErrUserNotFound)
-	printResponse(status, resp)
-
-	// -------------------------
-	// Case 2: 英文环境
-	// -------------------------
-	fmt.Println(">>> Case 2: 英文环境 (en)")
-	ctxEn := context.WithValue(context.Background(), "trace_id", "req-en-001")
-	ctxEn = store.WithLang(ctxEn, i18n.LangEn)
-
-	status, resp = apiresp.Result[any](ctxEn, nil, ErrUserNotFound)
-	printResponse(status, resp)
-
-	// -------------------------
-	// Case 3: 带动态参数的错误
-	// -------------------------
-	fmt.Println(">>> Case 3: 带动态参数的错误")
-
-	// 中文
-	ctxZh = store.WithLang(ctxZh, i18n.LangZhCN)
-	err := apiresp.NewErrf(40005, "error.balance_insufficient", 99.99)
-	status, resp = apiresp.Result[any](ctxZh, nil, err)
-	fmt.Println("  [zh-CN]")
-	printResponse(status, resp)
-
-	// 英文
-	ctxEn = store.WithLang(ctxEn, i18n.LangEn)
-	status, resp = apiresp.Result[any](ctxEn, nil, err)
-	fmt.Println("  [en]")
-	printResponse(status, resp)
-
-	// -------------------------
-	// Case 4: 包装底层错误
-	// -------------------------
-	fmt.Println(">>> Case 4: 包装底层错误 (保留错误链)")
-	dbErr := errors.Wrap(ErrDBConnectionFailed, "query failed")
-	wrappedErr := apiresp.WrapErr(50001, "error.db_error", dbErr)
-
-	status, resp = apiresp.Result[any](ctxZh, nil, wrappedErr)
-	printResponse(status, resp)
-	fmt.Printf("  errors.Is(err, ErrDBConnectionFailed) = %v\n\n", errors.Is(wrappedErr, ErrDBConnectionFailed))
-
-	// -------------------------
-	// Case 5: 成功响应
-	// -------------------------
-	fmt.Println(">>> Case 5: 成功响应")
-	user := &User{ID: 1, Name: "张三", Email: "zhangsan@example.com"}
-	status, respUser := apiresp.Result(ctxZh, user, nil)
-	fmt.Printf("  HTTP Status: %d\n", status)
-	fmt.Printf("  Response: {code: %d, msg: %q, data: %+v}\n\n", respUser.Code, respUser.Msg, respUser.Data)
-
-	// -------------------------
-	// Case 6: 未翻译的 key（fallback 到 key 本身）
-	// -------------------------
-	fmt.Println(">>> Case 6: 未翻译的 key (fallback)")
-	unknownErr := apiresp.NewErr(40099, "error.unknown_error")
-	status, resp = apiresp.Result[any](ctxZh, nil, unknownErr)
-	printResponse(status, resp)
-
-	// -------------------------
-	// Case 7: 多层 APIError 包装 不符合最佳实践
-	// -------------------------
-	fmt.Println(">>> Case 7: 多层 APIError 包装 (验证底层堆栈)")
-	// 底层错误（cockroachdb/errors 会添加堆栈）
-	rootCause := errors.New("connection timeout")
-	// 第一层 APIError 包装
-	layer1 := apiresp.WrapErr(50001, "error.db_error", rootCause)
-	// 第二层 APIError 包装
-	layer2 := apiresp.WrapErr(50002, "error.service_error", layer1)
-
-	status, resp = apiresp.Result[any](ctxZh, nil, layer2)
-	printResponse(status, resp)
-	fmt.Printf("  errors.Is(layer2, rootCause) = %v\n\n", errors.Is(layer2, rootCause))
-
-	fmt.Println("=== 示例完成 ===")
+	fmt.Println("=== 演示结束 ===")
 }
 
-// printResponse 格式化打印响应
+func initI18n() *i18n.I18n {
+	store := i18n.New(i18n.LangZhCN)
+	if err := store.Load(localesFS, "locales"); err != nil {
+		fmt.Printf("加载语言文件失败: %v\n", err)
+	}
+	return store
+}
+
+func setupAPIResp(store *i18n.I18n, systemLogCount *int32) *apiresp.Renderer {
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelDebug}))
+
+	catalog := apiresp.MergeCatalogs(apiresp.CommonCatalog, bizCatalog)
+
+	renderer := apiresp.NewRenderer(
+		apiresp.WithTranslator(store.T),
+		apiresp.WithTraceIDFetcher(func(ctx context.Context) string {
+			if traceID, ok := ctx.Value(traceIDKey{}).(string); ok {
+				return traceID
+			}
+			return ""
+		}),
+		apiresp.WithCatalog(catalog),
+		apiresp.WithUnknownError(apiresp.CodeInternal, 500, "unknown error"),
+		apiresp.WithErrorLogger(func(ctx context.Context, err error) {
+			atomic.AddInt32(systemLogCount, 1)
+			logger.ErrorContext(ctx, "system error",
+				slog.String("error", err.Error()),
+				slog.String("stack", fmt.Sprintf("%+v", err)),
+			)
+		}),
+	)
+
+	return renderer
+}
+
+func newRequestContext(store *i18n.I18n, lang i18n.Lang, traceID string) context.Context {
+	ctx := context.WithValue(context.Background(), traceIDKey{}, traceID)
+	return store.WithLang(ctx, lang)
+}
+
+func caseBusinessByCatalog(renderer *apiresp.Renderer, ctxZh, ctxEn context.Context) {
+	fmt.Println("\n>>> 场景 1: 业务错误 + catalog 映射（中英文）")
+
+	status, resp := apiresp.Result[any](renderer, ctxZh, nil, apperr.New(CodeUserNotFound))
+	fmt.Println("  [zh-CN] 用户不存在")
+	printResponse(status, resp)
+
+	status, resp = apiresp.Result[any](renderer, ctxEn, nil, apperr.New(CodeUserNotFound))
+	fmt.Println("  [en] user not found")
+	printResponse(status, resp)
+}
+
+func caseMessageOverrideWithArgs(renderer *apiresp.Renderer, ctxZh, ctxEn context.Context) {
+	fmt.Println("\n>>> 场景 2: WithMessage 覆盖文案并传递动态参数")
+
+	err := apiresp.WithMessage(apperr.New(CodeBalanceInsufficient), "error.balance_insufficient", 99.99)
+
+	status, resp := apiresp.Result[any](renderer, ctxZh, nil, err)
+	fmt.Println("  [zh-CN] 动态参数文案")
+	printResponse(status, resp)
+
+	status, resp = apiresp.Result[any](renderer, ctxEn, nil, err)
+	fmt.Println("  [en] dynamic message")
+	printResponse(status, resp)
+}
+
+func caseCommonErrors(renderer *apiresp.Renderer, ctx context.Context) {
+	fmt.Println("\n>>> 场景 3: 通用错误码（来自 CommonCatalog）")
+
+	status, resp := apiresp.Result[any](renderer, ctx, nil, apperr.New(apiresp.CodeInvalidParam))
+	fmt.Println("  参数错误")
+	printResponse(status, resp)
+
+	status, resp = apiresp.Result[any](renderer, ctx, nil, apperr.New(apiresp.CodeUnauthorized))
+	fmt.Println("  未认证")
+	printResponse(status, resp)
+}
+
+func caseSystemErrorWithCause(renderer *apiresp.Renderer, ctx context.Context, systemLogCount *int32) {
+	fmt.Println("\n>>> 场景 4: 系统错误包装 + 错误链 + 自动日志")
+
+	before := atomic.LoadInt32(systemLogCount)
+
+	dbErr := errors.Wrap(errors.New("database connection failed"), "query user profile failed")
+	err := apiresp.WithMessage(apperr.Wrap(apiresp.CodeDBError, dbErr), "error.db_error")
+
+	status, resp := apiresp.Result[any](renderer, ctx, nil, err)
+	printResponse(status, resp)
+	printLogDelta(before, systemLogCount)
+}
+
+func caseSuccess(renderer *apiresp.Renderer, ctx context.Context) {
+	fmt.Println("\n>>> 场景 5: 成功响应")
+	user := &User{ID: 1, Name: "张三", Email: "zhangsan@example.com"}
+	status, resp := apiresp.Result(renderer, ctx, user, nil)
+	fmt.Printf("  HTTP Status: %d\n", status)
+	fmt.Printf("  Response: {code: %d, msg: %q, data: %+v}\n", resp.Code, resp.Msg, resp.Data)
+}
+
+func casePlainErrorFallback(renderer *apiresp.Renderer, ctx context.Context, systemLogCount *int32) {
+	fmt.Println("\n>>> 场景 6: 非 coded error 的 unknown fallback")
+
+	before := atomic.LoadInt32(systemLogCount)
+	err := errors.New("plain runtime error")
+	status, resp := apiresp.Result[any](renderer, ctx, nil, err)
+	printResponse(status, resp)
+	printLogDelta(before, systemLogCount)
+}
+
+func printLogDelta(before int32, counter *int32) {
+	after := atomic.LoadInt32(counter)
+	fmt.Printf("  系统日志新增: %d\n", after-before)
+}
+
 func printResponse[T any](status int, resp *apiresp.Response[T]) {
 	fmt.Printf("  HTTP Status: %d\n", status)
-	fmt.Printf("  Response: {code: %d, msg: %q, trace_id: %q}\n\n",
-		resp.Code, resp.Msg, resp.TraceID)
+	fmt.Printf("  Response: {code: %d, msg: %q, trace_id: %q}\n", resp.Code, resp.Msg, resp.TraceID)
 }

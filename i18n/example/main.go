@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/mtgnorton/k/i18n"
+	"gitlab.fx696.com/trade/kit/i18n"
 )
 
 //go:embed locales/*/*.json
@@ -62,8 +62,7 @@ func (s *Server) HandleHello(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
 	// 1. 直接调用 T，不需要手动传 lang，它会自动从 ctx 拿
-	// 假设 json 里有: {"welcome": "你好, %s"}
-	msg := s.translator.T(ctx, "welcome", "Developer")
+	msg := s.translator.T(ctx, "welcome")
 
 	w.Write([]byte(msg))
 }

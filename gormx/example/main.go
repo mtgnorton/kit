@@ -8,7 +8,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/mtgnorton/k/gormx"
+	"gitlab.fx696.com/trade/kit/gormx"
 	"gorm.io/gorm/logger"
 )
 
@@ -89,7 +89,7 @@ func main() {
 	sqlDB, _ := db.DB()
 	defer sqlDB.Close()
 
-	fmt.Println("=== 数据库连接成功 ===\n")
+	fmt.Println("=== 数据库连接成功 ===")
 
 	// 3. 自动迁移
 	fmt.Println(">>> 执行自动迁移...")
