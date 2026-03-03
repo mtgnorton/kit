@@ -5,15 +5,15 @@ import (
 	"fmt"
 )
 
-// Code is a typed error code. The first 3 digits of a 6-digit code
-// correspond to the HTTP status (e.g. 400001 -> 400, 500001 -> 500).
+// Code 是强类型的错误码。6位错误码的前3位数字
+// 对应于 HTTP 状态码（例如 400001 -> 400, 500001 -> 500）。
 type Code int
 
-// Int returns the underlying int value.
+// Int 返回底层的 int 值。
 func (c Code) Int() int { return int(c) }
 
-// Error is the domain/application error model.
-// It intentionally carries only code and cause.
+// Error 是领域/应用级别的错误模型。
+// 它有意设计为只携带错误码（code）和错误原因（cause）。
 type Error struct {
 	code  Code
 	cause error
@@ -29,8 +29,8 @@ func (e *Error) Error() string {
 	return fmt.Sprintf("code:%d", e.code)
 }
 
-// Format implements fmt.Formatter so that %+v propagates to the cause,
-// preserving stack traces from libraries like cockroachdb/errors.
+// Format 实现了 fmt.Formatter，以便 %+v 能将格式化传播给 cause，
+// 从而保留像 cockroachdb/errors 这类库生成的堆栈跟踪。
 func (e *Error) Format(s fmt.State, verb rune) {
 	if e == nil {
 		fmt.Fprint(s, "<nil>")
@@ -76,12 +76,12 @@ func (e *Error) Is(target error) bool {
 	return false
 }
 
-// New creates a coded domain error.
+// New 创建一个带错误码的领域错误。
 func New(code Code) *Error {
 	return &Error{code: code}
 }
 
-// Wrap wraps a low-level cause with a coded domain error.
+// Wrap 使用带有错误码的领域错误包裹一个底层的错误原因（cause）。
 func Wrap(code Code, cause error) *Error {
 	return &Error{code: code, cause: cause}
 }
@@ -94,7 +94,7 @@ func As(err error) (*Error, bool) {
 	return nil, false
 }
 
-// CodeOf extracts the error code from err, if it carries one.
+// CodeOf 从 err 中提取错误码（如果它包含错误码）。
 func CodeOf(err error) (Code, bool) {
 	e, ok := As(err)
 	if !ok {
@@ -103,7 +103,7 @@ func CodeOf(err error) (Code, bool) {
 	return e.GetCode(), true
 }
 
-// MustCodeOf extracts the error code, returning fallback if err has no code.
+// MustCodeOf 提取错误码，如果 err 不包含错误码则返回提供的 fallback。
 func MustCodeOf(err error, fallback Code) Code {
 	code, ok := CodeOf(err)
 	if !ok {

@@ -8,7 +8,7 @@ import (
 	"gitlab.fx696.com/trade/kit/apperr"
 )
 
-// Response is the standard API response body.
+// Response 是标准的 API 响应体格式。
 type Response[T any] struct {
 	Code    apperr.Code `json:"code"`
 	Msg     string      `json:"msg"`
@@ -16,8 +16,8 @@ type Response[T any] struct {
 	TraceID string      `json:"trace_id,omitempty"`
 }
 
-// Result renders response with a specific renderer instance.
-// Passing nil renderer uses an ephemeral default renderer.
+// Result 结合特定的 renderer 实例渲染最终的响应结果。
+// 如果传入 nil 的 renderer，会使用一个临时的默认 renderer。
 func Result[T any](r *Renderer, ctx context.Context, data T, err error) (int, *Response[T]) {
 	if r == nil {
 		r = NewRenderer()
@@ -26,6 +26,7 @@ func Result[T any](r *Renderer, ctx context.Context, data T, err error) (int, *R
 	traceID := r.getTraceID(ctx)
 
 	if err == nil {
+		r.recordMetrics(ctx, 0, http.StatusOK, nil)
 		return http.StatusOK, &Response[T]{
 			Code:    0,
 			Msg:     r.successMsg,
@@ -37,6 +38,7 @@ func Result[T any](r *Renderer, ctx context.Context, data T, err error) (int, *R
 	code, ok := extractCode(err)
 	if !ok {
 		r.logError(ctx, err)
+		r.recordMetrics(ctx, r.unknownCode, r.unknownHTTPStatus, err)
 		return r.unknownHTTPStatus, &Response[T]{
 			Code:    r.unknownCode,
 			Msg:     r.unknownMsg,
@@ -53,6 +55,7 @@ func Result[T any](r *Renderer, ctx context.Context, data T, err error) (int, *R
 	}
 
 	r.logError(ctx, err)
+	r.recordMetrics(ctx, code, httpStatus, err)
 
 	return httpStatus, &Response[T]{
 		Code:    code,

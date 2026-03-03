@@ -8,11 +8,15 @@
 |---|------|
 | `apperr` | 业务错误模型，支持错误码 + 原因链 |
 | `apiresp` | 统一 API 响应结构，自动映射错误码到 HTTP 状态码，支持 i18n |
+| `cachex` | 基于 sync.Map 的泛型本地缓存，支持 TTL、后台清理、GetOrLoad |
 | `chain` | 中间件链，类似 HTTP middleware 的通用实现 |
 | `gormx` | GORM 连接封装，支持 MySQL / PostgreSQL / SQLite，内置日志适配 |
 | `redisx` | Redis 客户端封装，内置日志 Hook |
 | `redislock` | 基于 Redis 的分布式锁，支持自动续期、自旋等待 |
 | `i18n` | 国际化支持，基于 JSON 文件的多语言翻译 |
+| `convx` | 类型转换工具，支持安全地将任意类型转换为目标类型 |
+| `retry` | 函数重试机制，支持指数退避、随机抖动等策略 |
+| `signalx` | 优雅关机编排，支持监听终止信号并平滑执行清理钩子 |
 
 ## 引入方式
 
@@ -56,11 +60,15 @@ go get gitlab.fx696.com/trade/kit@latest
 import (
     "gitlab.fx696.com/trade/kit/apperr"
     "gitlab.fx696.com/trade/kit/apiresp"
+    "gitlab.fx696.com/trade/kit/cachex"
     "gitlab.fx696.com/trade/kit/chain"
     "gitlab.fx696.com/trade/kit/gormx"
     "gitlab.fx696.com/trade/kit/redisx"
     "gitlab.fx696.com/trade/kit/redislock"
     "gitlab.fx696.com/trade/kit/i18n"
+    "gitlab.fx696.com/trade/kit/convx"
+    "gitlab.fx696.com/trade/kit/retry"
+    "gitlab.fx696.com/trade/kit/signalx"
 )
 ```
 
@@ -145,6 +153,72 @@ execute := pipeline.Finally(func(ctx context.Context) error {
     return nil
 })
 execute(ctx)
+```
+
+### cachex — 本地缓存
+
+```go
+// 创建带 TTL 和后台清理的缓存
+c := cachex.New[string, *User](
+    cachex.WithTTL(5 * time.Minute),
+    cachex.WithCleanupInterval(10 * time.Minute),
+)
+defer c.Close()
+
+// 基本操作
+c.Set("user:1", &User{Name: "Alice"})
+c.SetWithTTL("user:2", &User{Name: "Bob"}, 30*time.Second)
+val, ok := c.Get("user:1")
+c.Delete("user:1")
+
+// Cache-aside: 未命中时自动加载
+user, err := c.GetOrLoad(ctx, "user:3", func(ctx context.Context, key string) (*User, error) {
+    return db.FindUser(ctx, key)
+})
+```
+
+### convx — 类型转换
+
+```go
+// 将任意类型安全转换为目标类型
+n, err := convx.ToInt64("42")
+d, err := convx.ToDuration("5s")
+b, err := convx.ToBool("yes")
+
+// 带有 Panic 机制的 Must 系列
+f := convx.MustFloat64("1.23")
+```
+
+### retry — 重试机制
+
+```go
+err := retry.Run(ctx, func(ctx context.Context) error {
+    // 执行不稳定操作
+    return doSomething(ctx)
+}, 
+    retry.WithMaxAttempts(3), 
+    retry.WithBackoff(retry.ExponentialBackoff(time.Second, 10*time.Second)),
+)
+```
+
+### signalx — 优雅关机
+
+```go
+// 创建一个管理器，默认 30s 超时
+s := signalx.New(signalx.WithTimeout(10 * time.Second))
+
+// 注册关闭钩子 (按 LIFO 顺序执行)
+s.Add("close-redis", func(ctx context.Context) error {
+    return redisCli.Close()
+})
+s.Add("close-db", func(ctx context.Context) error {
+    return sqlDB.Close()
+})
+
+// 阻塞等待系统信号并执行所有钩子
+if err := s.Wait(context.Background()); err != nil {
+    log.Printf("shutdown errors: %v", err)
+}
 ```
 
 ## 版本管理

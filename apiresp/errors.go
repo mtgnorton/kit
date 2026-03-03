@@ -7,13 +7,13 @@ import (
 	"gitlab.fx696.com/trade/kit/apperr"
 )
 
-// messageCarrier carries API-facing message metadata in apiresp layer.
+// messageCarrier 在 apiresp 层承载面向 API 的消息元数据。
 type messageCarrier interface {
 	GetMessageKey() string
 	GetMessageArgs() []any
 }
 
-// messageError binds message metadata to an error.
+// messageError 将消息元数据绑定到一个错误上。
 type messageError struct {
 	base error
 	key  string
@@ -53,7 +53,7 @@ func (e *messageError) GetMessageArgs() []any {
 	return copied
 }
 
-// Format preserves formatting behavior of the wrapped error, especially %+v.
+// Format 保留了所包装错误的格式化行为，特别是 %+v。
 func (e *messageError) Format(s fmt.State, verb rune) {
 	if e == nil || isNilError(e.base) {
 		fmt.Fprint(s, "")
@@ -71,7 +71,7 @@ func (e *messageError) Format(s fmt.State, verb rune) {
 	}
 }
 
-// WithMessage binds response message metadata to an existing error.
+// WithMessage 将响应消息元数据绑定到一个现存的错误上。
 func WithMessage(err error, key string, args ...any) error {
 	if isNilError(err) {
 		return nil
@@ -79,9 +79,9 @@ func WithMessage(err error, key string, args ...any) error {
 	return &messageError{base: err, key: key, args: cloneArgs(args)}
 }
 
-// IsSystemError reports whether err is a system-level error (HTTP 5xx).
-// Non-coded errors (without apperr.Code) are also treated as system errors,
-// consistent with Result() which maps them to the unknown/500 path.
+// IsSystemError 报告 err 是否为系统级错误 (HTTP 5xx)。
+// 没有错误码 (没有 apperr.Code) 的错误也会被视为系统级错误，
+// 这与 Result() 中把它们映射为 unknown/500 的逻辑是一致的。
 func IsSystemError(err error) bool {
 	if err == nil {
 		return false
@@ -94,8 +94,8 @@ func IsSystemError(err error) bool {
 	return status >= 500
 }
 
-// IsBusinessError reports whether err is a business-level error (HTTP 4xx).
-// Returns false for nil and non-coded errors.
+// IsBusinessError 报告 err 是否为业务级错误 (HTTP 4xx)。
+// 如果 err 为 nil 或是不含错误码的普通错误，均返回 false。
 func IsBusinessError(err error) bool {
 	code, ok := apperr.CodeOf(err)
 	if !ok {
