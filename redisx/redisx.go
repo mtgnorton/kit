@@ -109,15 +109,15 @@ func (r *redisHook) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.Pr
 // logCmd 统一的结构化日志处理方法
 func (r *redisHook) logCmd(ctx context.Context, duration time.Duration, cmds []redis.Cmder, err error) {
 	// 准备结构化字段
-	fields := map[string]interface{}{
-		FieldCommand:  formatCmds(cmds),
-		FieldDuration: duration.Milliseconds(),
+	fields := LogFields{
+		Command:  formatCmds(cmds),
+		Duration: duration.Milliseconds(),
 	}
 
 	switch {
 	// redis.Nil 是正常业务情况 (Key不存在)，不作为错误记录
 	case err != nil && !errors.Is(err, redis.Nil):
-		fields[FieldError] = err.Error()
+		fields.Error = err.Error()
 		r.logger.Log(ctx, LevelError, MsgRedisFailed, fields)
 	case duration > r.slowThreshold && r.slowThreshold != 0:
 		r.logger.Log(ctx, LevelWarn, MsgSlowRedis, fields)

@@ -12,15 +12,6 @@ const (
 	LevelError LogLevel = "error"
 )
 
-// 日志字段名
-const (
-	FieldSQL      = "sql"
-	FieldDuration = "duration_ms" // 毫秒数值，便于监控系统聚合
-	FieldRows     = "rows"
-	FieldCaller   = "caller"
-	FieldError    = "error"
-)
-
 // 日志消息常量
 const (
 	MsgSQLExecuted = "sql executed"
@@ -28,17 +19,26 @@ const (
 	MsgSQLFailed   = "sql execution failed"
 )
 
+// LogFields 结构化日志字段
+type LogFields struct {
+	SQL      string // 执行的 SQL 语句
+	Duration int64  // 执行时长 (毫秒)
+	Rows     int64  // 影响行数
+	Caller   string // 调用位置 (可选，可能为空)
+	Error    string // 错误信息 (可选，可能为空)
+}
+
 // ContextLogger 是 gormx 唯一需要的日志接口
 type ContextLogger interface {
 	// Log 统一处理日志
 	// level: 日志级别
 	// msg: 消息主体 (不带格式化参数)
-	// fields: 结构化字段 (如果没有，传 nil)
-	Log(ctx context.Context, level LogLevel, msg string, fields map[string]interface{})
+	// fields: 结构化字段
+	Log(ctx context.Context, level LogLevel, msg string, fields LogFields)
 }
 
 // NoopLogger 默认的空日志实现，防止未注入时 panic
 type NoopLogger struct{}
 
-func (n NoopLogger) Log(ctx context.Context, level LogLevel, msg string, fields map[string]interface{}) {
+func (n NoopLogger) Log(ctx context.Context, level LogLevel, msg string, fields LogFields) {
 }

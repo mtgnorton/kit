@@ -28,10 +28,17 @@ func NewSlogAdapter() *SlogAdapter {
 }
 
 // Log 实现 redisx.ContextLogger 接口
-func (s *SlogAdapter) Log(ctx context.Context, level redisx.LogLevel, msg string, fields map[string]interface{}) {
+func (s *SlogAdapter) Log(ctx context.Context, level redisx.LogLevel, msg string, fields redisx.LogFields) {
+	// 转换 LogFields 为 slog attrs
 	var attrs []any
-	for k, v := range fields {
-		attrs = append(attrs, slog.Any(k, v))
+	if fields.Command != "" {
+		attrs = append(attrs, slog.String("command", fields.Command))
+	}
+	if fields.Duration != 0 {
+		attrs = append(attrs, slog.Int64("duration_ms", fields.Duration))
+	}
+	if fields.Error != "" {
+		attrs = append(attrs, slog.String("error", fields.Error))
 	}
 
 	l := s.logger

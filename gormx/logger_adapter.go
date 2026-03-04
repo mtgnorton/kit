@@ -54,7 +54,7 @@ func (l *LoggerAdapter) LogMode(level logger.LogLevel) logger.Interface {
 func (l *LoggerAdapter) Info(ctx context.Context, msg string, data ...interface{}) {
 	if l.logLevel >= logger.Info {
 		formattedMsg := fmt.Sprintf(msg, data...)
-		l.logger.Log(ctx, LevelInfo, formattedMsg, nil)
+		l.logger.Log(ctx, LevelInfo, formattedMsg, LogFields{})
 	}
 }
 
@@ -62,7 +62,7 @@ func (l *LoggerAdapter) Info(ctx context.Context, msg string, data ...interface{
 func (l *LoggerAdapter) Warn(ctx context.Context, msg string, data ...interface{}) {
 	if l.logLevel >= logger.Warn {
 		formattedMsg := fmt.Sprintf(msg, data...)
-		l.logger.Log(ctx, LevelWarn, formattedMsg, nil)
+		l.logger.Log(ctx, LevelWarn, formattedMsg, LogFields{})
 	}
 }
 
@@ -70,7 +70,7 @@ func (l *LoggerAdapter) Warn(ctx context.Context, msg string, data ...interface{
 func (l *LoggerAdapter) Error(ctx context.Context, msg string, data ...interface{}) {
 	if l.logLevel >= logger.Error {
 		formattedMsg := fmt.Sprintf(msg, data...)
-		l.logger.Log(ctx, LevelError, formattedMsg, nil)
+		l.logger.Log(ctx, LevelError, formattedMsg, LogFields{})
 	}
 }
 
@@ -84,21 +84,21 @@ func (l *LoggerAdapter) Trace(ctx context.Context, begin time.Time, fc func() (s
 	sql, rows := fc()
 
 	// 准备结构化数据
-	fields := map[string]interface{}{
-		FieldSQL:      sql,
-		FieldDuration: elapsed.Milliseconds(), // 毫秒数值，便于监控聚合
-		FieldRows:     rows,
+	fields := LogFields{
+		SQL:      sql,
+		Duration: elapsed.Milliseconds(), // 毫秒数值，便于监控聚合
+		Rows:     rows,
 	}
 
 	// 添加 Caller (如果开启)
 	if l.enableCaller {
-		fields[FieldCaller] = l.getCaller()
+		fields.Caller = l.getCaller()
 	}
 
 	switch {
 	// ErrRecordNotFound 是正常业务情况，不作为错误记录
 	case err != nil && !errors.Is(err, gorm.ErrRecordNotFound):
-		fields[FieldError] = err.Error()
+		fields.Error = err.Error()
 		l.logger.Log(ctx, LevelError, MsgSQLFailed, fields)
 	case elapsed > l.slowThreshold && l.slowThreshold != 0 && l.logLevel >= logger.Warn:
 		l.logger.Log(ctx, LevelWarn, MsgSlowSQL, fields)

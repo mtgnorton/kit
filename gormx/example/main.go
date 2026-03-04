@@ -40,17 +40,27 @@ func NewSlogAdapter() *SlogAdapter {
 }
 
 // Log 实现 gormx.ContextLogger 接口
-func (s *SlogAdapter) Log(ctx context.Context, level gormx.LogLevel, msg string, fields map[string]interface{}) {
-	// 1. 转换 fields 为 slog.Attr
+func (s *SlogAdapter) Log(ctx context.Context, level gormx.LogLevel, msg string, fields gormx.LogFields) {
+	// 转换 LogFields 为 slog attrs
 	var attrs []any
-	for k, v := range fields {
-		attrs = append(attrs, slog.Any(k, v))
+	if fields.SQL != "" {
+		attrs = append(attrs, slog.String("sql", fields.SQL))
+	}
+	if fields.Duration != 0 {
+		attrs = append(attrs, slog.Int64("duration_ms", fields.Duration))
+	}
+	if fields.Rows != 0 {
+		attrs = append(attrs, slog.Int64("rows", fields.Rows))
+	}
+	if fields.Caller != "" {
+		attrs = append(attrs, slog.String("caller", fields.Caller))
+	}
+	if fields.Error != "" {
+		attrs = append(attrs, slog.String("error", fields.Error))
 	}
 
-	// 2. 使用 context 创建 logger (可以从 ctx 中提取 trace_id 等)
 	l := s.logger
 
-	// 3. 统一分发级别
 	switch level {
 	case gormx.LevelDebug:
 		l.DebugContext(ctx, msg, attrs...)
