@@ -105,15 +105,6 @@ func IsBusinessError(err error) bool {
 	return status < 500
 }
 
-func cloneArgs(args []any) []any {
-	if len(args) == 0 {
-		return nil
-	}
-	copied := make([]any, len(args))
-	copy(copied, args)
-	return copied
-}
-
 func isNilError(err error) bool {
 	if err == nil {
 		return true
@@ -125,4 +116,12 @@ func isNilError(err error) bool {
 	default:
 		return false
 	}
+}
+func cloneArgs(args []any) []any {
+	if len(args) == 0 {
+		return nil
+	}
+	copied := make([]any, len(args))
+	copy(copied, args)
+	return copied
 }

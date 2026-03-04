@@ -17,6 +17,7 @@
 | `convx` | 类型转换工具，支持安全地将任意类型转换为目标类型 |
 | `retry` | 函数重试机制，支持指数退避、随机抖动等策略 |
 | `signalx` | 优雅关机编排，支持监听终止信号并平滑执行清理钩子 |
+| `notify` | 通知抽象层，支持飞书等多渠道告警，可组合广播 |
 
 ## 引入方式
 
@@ -69,6 +70,7 @@ import (
     "gitlab.fx696.com/trade/kit/convx"
     "gitlab.fx696.com/trade/kit/retry"
     "gitlab.fx696.com/trade/kit/signalx"
+    "gitlab.fx696.com/trade/kit/notify"
 )
 ```
 
@@ -113,8 +115,7 @@ func handler(w http.ResponseWriter, req *http.Request) {
 {
     "code": 0,
     "msg": "success",
-    "data": {},
-    "trace_id": "xxx"
+    "data": {}
 }
 ```
 
@@ -219,6 +220,28 @@ s.Add("close-db", func(ctx context.Context) error {
 if err := s.Wait(context.Background()); err != nil {
     log.Printf("shutdown errors: %v", err)
 }
+```
+
+### notify — 通知告警
+
+```go
+// 创建飞书机器人通知器
+feishu := notify.NewFeishu("https://open.feishu.cn/open-apis/bot/v2/hook/YOUR_TOKEN")
+
+// 发送告警
+feishu.Send(ctx, notify.Message{
+    Title:   "任务失败",
+    Content: "订单同步重试 3 次后失败: connection refused",
+    Level:   notify.LevelError,
+})
+
+// 多渠道广播
+multi := notify.Multi(feishu1, feishu2)
+multi.Send(ctx, notify.Message{
+    Title:   "系统告警",
+    Content: "数据库连接池使用率超过 90%",
+    Level:   notify.LevelWarning,
+})
 ```
 
 ## 版本管理

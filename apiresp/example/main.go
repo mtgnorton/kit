@@ -36,8 +36,7 @@ type User struct {
 	Email string `json:"email"`
 }
 
-// traceIDKey 是 context 中存储 trace_id 的 key 类型。
-type traceIDKey struct{}
+
 
 func main() {
 	store := initI18n()
@@ -45,8 +44,8 @@ func main() {
 	var systemLogCount int32
 	renderer := setupAPIResp(store, &systemLogCount)
 
-	ctxZh := newRequestContext(store, i18n.LangZhCN, "req-zh-001")
-	ctxEn := newRequestContext(store, i18n.LangEn, "req-en-001")
+	ctxZh := newRequestContext(store, i18n.LangZhCN)
+	ctxEn := newRequestContext(store, i18n.LangEn)
 
 	fmt.Println("=== apiresp 场景演示 ===")
 
@@ -75,12 +74,6 @@ func setupAPIResp(store *i18n.I18n, systemLogCount *int32) *apiresp.Renderer {
 
 	renderer := apiresp.NewRenderer(
 		apiresp.WithTranslator(store.T),
-		apiresp.WithTraceIDFetcher(func(ctx context.Context) string {
-			if traceID, ok := ctx.Value(traceIDKey{}).(string); ok {
-				return traceID
-			}
-			return ""
-		}),
 		apiresp.WithCatalog(catalog),
 		apiresp.WithUnknownError(apiresp.CodeInternal, 500, "unknown error"),
 		apiresp.WithErrorLogger(func(ctx context.Context, err error) {
@@ -95,9 +88,8 @@ func setupAPIResp(store *i18n.I18n, systemLogCount *int32) *apiresp.Renderer {
 	return renderer
 }
 
-func newRequestContext(store *i18n.I18n, lang i18n.Lang, traceID string) context.Context {
-	ctx := context.WithValue(context.Background(), traceIDKey{}, traceID)
-	return store.WithLang(ctx, lang)
+func newRequestContext(store *i18n.I18n, lang i18n.Lang) context.Context {
+	return store.WithLang(context.Background(), lang)
 }
 
 func caseBusinessByCatalog(renderer *apiresp.Renderer, ctxZh, ctxEn context.Context) {
@@ -176,5 +168,5 @@ func printLogDelta(before int32, counter *int32) {
 
 func printResponse[T any](status int, resp *apiresp.Response[T]) {
 	fmt.Printf("  HTTP Status: %d\n", status)
-	fmt.Printf("  Response: {code: %d, msg: %q, trace_id: %q}\n", resp.Code, resp.Msg, resp.TraceID)
+	fmt.Printf("  Response: {code: %d, msg: %q}\n", resp.Code, resp.Msg)
 }

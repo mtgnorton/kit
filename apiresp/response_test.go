@@ -13,7 +13,7 @@ import (
 )
 
 func TestRendererResultSuccess(t *testing.T) {
-	r := NewRenderer(WithTraceIDFetcher(func(context.Context) string { return "trace-123" }))
+	r := NewRenderer()
 
 	status, resp := Result(r, context.Background(), "ok", nil)
 	if status != http.StatusOK {
@@ -24,9 +24,6 @@ func TestRendererResultSuccess(t *testing.T) {
 	}
 	if resp.Data != "ok" {
 		t.Fatalf("data = %q, want %q", resp.Data, "ok")
-	}
-	if resp.TraceID != "trace-123" {
-		t.Fatalf("trace_id = %q, want %q", resp.TraceID, "trace-123")
 	}
 }
 

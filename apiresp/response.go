@@ -9,11 +9,11 @@ import (
 )
 
 // Response 是标准的 API 响应体格式。
+// TraceID 不放入响应体，建议通过 HTTP 响应头（如 X-Trace-ID）传递。
 type Response[T any] struct {
-	Code    apperr.Code `json:"code"`
-	Msg     string      `json:"msg"`
-	Data    T           `json:"data,omitempty"`
-	TraceID string      `json:"trace_id,omitempty"`
+	Code apperr.Code `json:"code"`
+	Msg  string      `json:"msg"`
+	Data T           `json:"data,omitempty"`
 }
 
 // Result 结合特定的 renderer 实例渲染最终的响应结果。
@@ -23,15 +23,12 @@ func Result[T any](r *Renderer, ctx context.Context, data T, err error) (int, *R
 		r = NewRenderer()
 	}
 
-	traceID := r.getTraceID(ctx)
-
 	if err == nil {
 		r.recordMetrics(ctx, 0, http.StatusOK, nil)
 		return http.StatusOK, &Response[T]{
-			Code:    0,
-			Msg:     r.successMsg,
-			Data:    data,
-			TraceID: traceID,
+			Code: 0,
+			Msg:  r.successMsg,
+			Data: data,
 		}
 	}
 
@@ -40,9 +37,8 @@ func Result[T any](r *Renderer, ctx context.Context, data T, err error) (int, *R
 		r.logError(ctx, err)
 		r.recordMetrics(ctx, r.unknownCode, r.unknownHTTPStatus, err)
 		return r.unknownHTTPStatus, &Response[T]{
-			Code:    r.unknownCode,
-			Msg:     r.unknownMsg,
-			TraceID: traceID,
+			Code: r.unknownCode,
+			Msg:  r.unknownMsg,
 		}
 	}
 
@@ -58,9 +54,8 @@ func Result[T any](r *Renderer, ctx context.Context, data T, err error) (int, *R
 	r.recordMetrics(ctx, code, httpStatus, err)
 
 	return httpStatus, &Response[T]{
-		Code:    code,
-		Msg:     msg,
-		TraceID: traceID,
+		Code: code,
+		Msg:  msg,
 	}
 }
 

@@ -7,10 +7,7 @@ import (
 )
 
 type (
-	// TraceIDFunc 从 context 提取 trace ID。
-	TraceIDFunc func(ctx context.Context) string
-
-	// LogFunc 记录系统级别的错误。
+	// LogFunc 记录日志
 	LogFunc func(ctx context.Context, err error)
 
 	// TranslateFunc 使用格式化参数翻译 i18n key。
@@ -30,9 +27,8 @@ const (
 // Renderer 从领域错误中渲染 API 响应。
 // 建议在每个应用边界构建一个 renderer 并重复使用。
 type Renderer struct {
-	traceIDFetcher    TraceIDFunc
-	errorLogger       LogFunc
-	translator        TranslateFunc
+	errorLogger     LogFunc
+	translator      TranslateFunc
 	metricsRecorder   MetricsFunc
 	catalog           ErrorCatalog
 	unknownCode       apperr.Code
@@ -45,9 +41,8 @@ type RendererOption func(*Renderer)
 
 func NewRenderer(opts ...RendererOption) *Renderer {
 	r := &Renderer{
-		traceIDFetcher:    func(context.Context) string { return "" },
-		errorLogger:       func(context.Context, error) {},
-		translator:        fallbackTranslate,
+		errorLogger:     func(context.Context, error) {},
+		translator:      fallbackTranslate,
 		metricsRecorder:   func(context.Context, apperr.Code, int, error) {},
 		catalog:           nil,
 		unknownCode:       CodeInternal,
@@ -62,14 +57,6 @@ func NewRenderer(opts ...RendererOption) *Renderer {
 		}
 	}
 	return r
-}
-
-func WithTraceIDFetcher(fn TraceIDFunc) RendererOption {
-	return func(r *Renderer) {
-		if fn != nil {
-			r.traceIDFetcher = fn
-		}
-	}
 }
 
 func WithErrorLogger(fn LogFunc) RendererOption {
@@ -122,10 +109,6 @@ func WithMetrics(fn MetricsFunc) RendererOption {
 			r.metricsRecorder = fn
 		}
 	}
-}
-
-func (r *Renderer) getTraceID(ctx context.Context) string {
-	return r.traceIDFetcher(ctx)
 }
 
 func (r *Renderer) logError(ctx context.Context, err error) {
