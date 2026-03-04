@@ -205,9 +205,15 @@ func NewServiceContext() *ServiceContext {
 	renderer := apiresp.NewRenderer(
 		apiresp.WithCatalog(FullCatalog),
 		apiresp.WithUnknownError(apiresp.CodeInternal, http.StatusInternalServerError, "server error"),
-		apiresp.WithErrorLogger(func(ctx context.Context, err error) {
+		apiresp.WithLogger(func(ctx context.Context, event apiresp.LogEvent) {
+			if event.Success || !event.System {
+				return
+			}
 			logger.ErrorContext(ctx, "system error",
-				slog.String("error", fmt.Sprintf("%+v", err)),
+				slog.Int("code", int(event.Code)),
+				slog.Int("http_status", event.HTTPStatus),
+				slog.String("msg", event.Msg),
+				slog.String("error", fmt.Sprintf("%+v", event.Err)),
 			)
 		}),
 	)

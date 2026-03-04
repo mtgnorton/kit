@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"gitlab.fx696.com/trade/kit/gormx"
+	"gitlab.fx696.com/trade/kit/gormx/promgormx"
 	"gorm.io/gorm/logger"
 )
 
@@ -80,6 +81,9 @@ func main() {
 		),
 		// 配置连接池 (SQLite 内存模式下意义不大，仅作演示)
 		gormx.WithPool(5, 10, time.Hour, 10*time.Minute),
+		// 一行开启内置 Prometheus 指标 (自动注册 db_queries_total + db_query_duration_seconds)
+		// 可选配置: promgormx.WithNamespace("myapp"), promgormx.WithBuckets(...)
+		gormx.WithMetrics(promgormx.DefaultMetrics()),
 	)
 	if err != nil {
 		log.Fatalf("Failed to connect database: %v", err)

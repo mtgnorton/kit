@@ -10,6 +10,7 @@ import (
 
 	"github.com/cockroachdb/errors"
 	"gitlab.fx696.com/trade/kit/apiresp"
+	"gitlab.fx696.com/trade/kit/apiresp/promapiresp"
 	"gitlab.fx696.com/trade/kit/apperr"
 	"gitlab.fx696.com/trade/kit/i18n"
 )
@@ -35,8 +36,6 @@ type User struct {
 	Name  string `json:"name"`
 	Email string `json:"email"`
 }
-
-
 
 func main() {
 	store := initI18n()
@@ -76,13 +75,22 @@ func setupAPIResp(store *i18n.I18n, systemLogCount *int32) *apiresp.Renderer {
 		apiresp.WithTranslator(store.T),
 		apiresp.WithCatalog(catalog),
 		apiresp.WithUnknownError(apiresp.CodeInternal, 500, "unknown error"),
-		apiresp.WithErrorLogger(func(ctx context.Context, err error) {
+		apiresp.WithLogger(func(ctx context.Context, event apiresp.LogEvent) {
+			if event.Success || !event.System {
+				return
+			}
 			atomic.AddInt32(systemLogCount, 1)
 			logger.ErrorContext(ctx, "system error",
-				slog.String("error", err.Error()),
-				slog.String("stack", fmt.Sprintf("%+v", err)),
+				slog.Int("code", int(event.Code)),
+				slog.Int("http_status", event.HTTPStatus),
+				slog.String("msg", event.Msg),
+				slog.String("error", event.Err.Error()),
+				slog.String("stack", fmt.Sprintf("%+v", event.Err)),
 			)
 		}),
+		// 一行开启内置 Prometheus 指标 (自动注册 api_responses_total)
+		// 可选配置: promapiresp.WithNamespace("myapp")
+		apiresp.WithMetrics(promapiresp.DefaultMetrics()),
 	)
 
 	return renderer

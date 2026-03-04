@@ -8,6 +8,7 @@ import (
 	"os"
 
 	"gitlab.fx696.com/trade/kit/redisx"
+	"gitlab.fx696.com/trade/kit/redisx/promredisx"
 )
 
 // SlogAdapter 使用 slog 实现 redisx.ContextLogger 接口
@@ -58,6 +59,9 @@ func main() {
 	client, err := redisx.NewRedisClient(&redisx.Options{
 		Addr:   "localhost:6379",
 		Logger: myLogger,
+		// 一行开启内置 Prometheus 指标 (自动注册 redis_commands_total + redis_command_duration_seconds)
+		// 可选配置: promredisx.WithNamespace("myapp"), promredisx.WithBuckets(...)
+		Metrics: promredisx.DefaultMetrics(),
 	})
 	if err != nil {
 		log.Fatalf("Failed to connect Redis: %v", err)

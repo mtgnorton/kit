@@ -24,22 +24,43 @@ func Result[T any](r *Renderer, ctx context.Context, data T, err error) (int, *R
 	}
 
 	if err == nil {
-		r.recordMetrics(ctx, 0, http.StatusOK, nil)
-		return http.StatusOK, &Response[T]{
+		status := http.StatusOK
+		resp := &Response[T]{
 			Code: 0,
 			Msg:  r.successMsg,
 			Data: data,
 		}
+		r.log(ctx, LogEvent{
+			Err:        nil,
+			Code:       resp.Code,
+			HTTPStatus: status,
+			Msg:        resp.Msg,
+			Success:    true,
+			System:     false,
+			Unknown:    false,
+		})
+		r.recordMetrics(ctx, 0, status, nil)
+		return status, resp
 	}
 
 	code, ok := extractCode(err)
 	if !ok {
-		r.logError(ctx, err)
-		r.recordMetrics(ctx, r.unknownCode, r.unknownHTTPStatus, err)
-		return r.unknownHTTPStatus, &Response[T]{
+		status := r.unknownHTTPStatus
+		resp := &Response[T]{
 			Code: r.unknownCode,
 			Msg:  r.unknownMsg,
 		}
+		r.log(ctx, LogEvent{
+			Err:        err,
+			Code:       resp.Code,
+			HTTPStatus: status,
+			Msg:        resp.Msg,
+			Success:    false,
+			System:     isSystemStatus(status),
+			Unknown:    true,
+		})
+		r.recordMetrics(ctx, r.unknownCode, status, err)
+		return status, resp
 	}
 
 	httpStatus := StatusFromCode(code, r.unknownHTTPStatus)
@@ -50,13 +71,22 @@ func Result[T any](r *Renderer, ctx context.Context, data T, err error) (int, *R
 		msg = r.unknownMsg
 	}
 
-	r.logError(ctx, err)
-	r.recordMetrics(ctx, code, httpStatus, err)
-
-	return httpStatus, &Response[T]{
+	resp := &Response[T]{
 		Code: code,
 		Msg:  msg,
 	}
+	r.log(ctx, LogEvent{
+		Err:        err,
+		Code:       resp.Code,
+		HTTPStatus: httpStatus,
+		Msg:        resp.Msg,
+		Success:    false,
+		System:     isSystemStatus(httpStatus),
+		Unknown:    false,
+	})
+	r.recordMetrics(ctx, code, httpStatus, err)
+
+	return httpStatus, resp
 }
 
 func extractCode(err error) (apperr.Code, bool) {
@@ -97,4 +127,8 @@ func deriveMessage(r *Renderer, ctx context.Context, err error, desc Descriptor,
 		return r.translate(ctx, desc.MessageKey)
 	}
 	return ""
+}
+
+func isSystemStatus(status int) bool {
+	return status >= http.StatusInternalServerError
 }

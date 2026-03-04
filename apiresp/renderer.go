@@ -7,8 +7,20 @@ import (
 )
 
 type (
-	// LogFunc 记录日志
-	LogFunc func(ctx context.Context, err error)
+	// LogEvent 描述一次最终响应的日志上下文。
+	// 字段值与客户端最终接收到的响应保持一致。
+	LogEvent struct {
+		Err        error
+		Code       apperr.Code
+		HTTPStatus int
+		Msg        string
+		Success    bool
+		System     bool
+		Unknown    bool
+	}
+
+	// LogFunc 记录一次响应日志事件（成功/失败都会调用）。
+	LogFunc func(ctx context.Context, event LogEvent)
 
 	// TranslateFunc 使用格式化参数翻译 i18n key。
 	TranslateFunc func(ctx context.Context, key string, args ...any) string
@@ -27,8 +39,8 @@ const (
 // Renderer 从领域错误中渲染 API 响应。
 // 建议在每个应用边界构建一个 renderer 并重复使用。
 type Renderer struct {
-	errorLogger     LogFunc
-	translator      TranslateFunc
+	logger            LogFunc
+	translator        TranslateFunc
 	metricsRecorder   MetricsFunc
 	catalog           ErrorCatalog
 	unknownCode       apperr.Code
@@ -41,8 +53,8 @@ type RendererOption func(*Renderer)
 
 func NewRenderer(opts ...RendererOption) *Renderer {
 	r := &Renderer{
-		errorLogger:     func(context.Context, error) {},
-		translator:      fallbackTranslate,
+		logger:            func(context.Context, LogEvent) {},
+		translator:        fallbackTranslate,
 		metricsRecorder:   func(context.Context, apperr.Code, int, error) {},
 		catalog:           nil,
 		unknownCode:       CodeInternal,
@@ -59,10 +71,10 @@ func NewRenderer(opts ...RendererOption) *Renderer {
 	return r
 }
 
-func WithErrorLogger(fn LogFunc) RendererOption {
+func WithLogger(fn LogFunc) RendererOption {
 	return func(r *Renderer) {
 		if fn != nil {
-			r.errorLogger = fn
+			r.logger = fn
 		}
 	}
 }
@@ -111,8 +123,8 @@ func WithMetrics(fn MetricsFunc) RendererOption {
 	}
 }
 
-func (r *Renderer) logError(ctx context.Context, err error) {
-	r.errorLogger(ctx, err)
+func (r *Renderer) log(ctx context.Context, event LogEvent) {
+	r.logger(ctx, event)
 }
 
 func (r *Renderer) translate(ctx context.Context, key string, args ...any) string {

@@ -1,6 +1,7 @@
 package gormx
 
 import (
+	"context"
 	"fmt"
 	"time"
 
@@ -19,6 +20,14 @@ const (
 	Postgres DriverType = "postgres"
 	SQLite   DriverType = "sqlite"
 )
+
+// MetricsFunc 记录数据库查询指标。
+// table: 表名; operation: 操作类型 (create/query/update/delete/raw);
+// duration: 执行时长; rowsAffected: 影响行数; err: 错误 (成功时为 nil)。
+type MetricsFunc func(ctx context.Context, table string, operation string, duration time.Duration, rowsAffected int64, err error)
+
+// metricsStartTimeKey 用于在 context 中存储查询开始时间
+type metricsStartTimeKey struct{}
 
 // Config 数据库配置
 type Config struct {
@@ -41,8 +50,8 @@ type Config struct {
 	PingOnOpen               bool // 连接时执行 Ping 检查
 
 	// 日志与监控
-	gormLogger  logger.Interface    // 最终传给 gorm 的 logger
-	metricHooks []func(db *gorm.DB) // 监控钩子
+	gormLogger      logger.Interface // 最终传给 gorm 的 logger
+	metricsRecorder MetricsFunc      // 按次查询的指标回调
 }
 
 type Option func(*Config)
@@ -63,7 +72,6 @@ func NewConfig() *Config {
 		DisableNestedTransaction:  false,
 		PingOnOpen:                true, // 默认开启连接检查
 		gormLogger:                logger.Default,
-		metricHooks:               make([]func(db *gorm.DB), 0),
 	}
 }
 
@@ -93,10 +101,12 @@ func WithPool(maxIdle, maxOpen int, maxLife, maxIdleTime time.Duration) Option {
 	}
 }
 
-// WithMetricHook 注入监控回调
-func WithMetricHook(f func(db *gorm.DB)) Option {
+// WithMetrics 注入按次查询的指标回调
+func WithMetrics(fn MetricsFunc) Option {
 	return func(c *Config) {
-		c.metricHooks = append(c.metricHooks, f)
+		if fn != nil {
+			c.metricsRecorder = fn
+		}
 	}
 }
 
@@ -176,10 +186,65 @@ func Open(driver DriverType, dsn string, opts ...Option) (*gorm.DB, error) {
 		}
 	}
 
-	// 执行监控钩子
-	for _, hook := range conf.metricHooks {
-		hook(db)
+	// 注册按次查询的指标回调
+	if conf.metricsRecorder != nil {
+		registerMetricsCallbacks(db, conf.metricsRecorder)
 	}
 
 	return db, nil
+}
+
+// registerMetricsCallbacks 为 GORM 的 create/query/update/delete/row/raw 操作注册指标回调。
+// GORM 的 callback 按操作类型分组，每种类型需要通过各自的 processor 注册。
+func registerMetricsCallbacks(db *gorm.DB, metrics MetricsFunc) {
+	beforeFn := func(d *gorm.DB) {
+		d.Statement.Context = context.WithValue(d.Statement.Context, metricsStartTimeKey{}, time.Now())
+	}
+
+	// Create
+	db.Callback().Create().Before("gorm:create").Register("metrics:before_create", beforeFn)
+	db.Callback().Create().After("gorm:create").Register("metrics:after_create", func(d *gorm.DB) {
+		metricsCallback(d, "create", metrics)
+	})
+
+	// Query
+	db.Callback().Query().Before("gorm:query").Register("metrics:before_query", beforeFn)
+	db.Callback().Query().After("gorm:query").Register("metrics:after_query", func(d *gorm.DB) {
+		metricsCallback(d, "query", metrics)
+	})
+
+	// Update
+	db.Callback().Update().Before("gorm:update").Register("metrics:before_update", beforeFn)
+	db.Callback().Update().After("gorm:update").Register("metrics:after_update", func(d *gorm.DB) {
+		metricsCallback(d, "update", metrics)
+	})
+
+	// Delete
+	db.Callback().Delete().Before("gorm:delete").Register("metrics:before_delete", beforeFn)
+	db.Callback().Delete().After("gorm:delete").Register("metrics:after_delete", func(d *gorm.DB) {
+		metricsCallback(d, "delete", metrics)
+	})
+
+	// Row
+	db.Callback().Row().Before("gorm:row").Register("metrics:before_row", beforeFn)
+	db.Callback().Row().After("gorm:row").Register("metrics:after_row", func(d *gorm.DB) {
+		metricsCallback(d, "raw", metrics)
+	})
+
+	// Raw
+	db.Callback().Raw().Before("gorm:raw").Register("metrics:before_raw", beforeFn)
+	db.Callback().Raw().After("gorm:raw").Register("metrics:after_raw", func(d *gorm.DB) {
+		metricsCallback(d, "raw", metrics)
+	})
+}
+
+// metricsCallback 从 context 中提取开始时间，计算耗时并调用指标回调
+func metricsCallback(db *gorm.DB, operation string, metrics MetricsFunc) {
+	startTime, ok := db.Statement.Context.Value(metricsStartTimeKey{}).(time.Time)
+	if !ok {
+		return
+	}
+	duration := time.Since(startTime)
+	table := db.Statement.Table
+	metrics(db.Statement.Context, table, operation, duration, db.RowsAffected, db.Error)
 }

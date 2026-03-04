@@ -13,7 +13,15 @@ import (
 )
 
 func TestRendererResultSuccess(t *testing.T) {
-	r := NewRenderer()
+	var logged int32
+	var event LogEvent
+
+	r := NewRenderer(
+		WithLogger(func(_ context.Context, e LogEvent) {
+			atomic.AddInt32(&logged, 1)
+			event = e
+		}),
+	)
 
 	status, resp := Result(r, context.Background(), "ok", nil)
 	if status != http.StatusOK {
@@ -24,6 +32,21 @@ func TestRendererResultSuccess(t *testing.T) {
 	}
 	if resp.Data != "ok" {
 		t.Fatalf("data = %q, want %q", resp.Data, "ok")
+	}
+	if atomic.LoadInt32(&logged) != 1 {
+		t.Fatalf("success response should be logged once")
+	}
+	if !event.Success {
+		t.Fatalf("event.Success = false, want true")
+	}
+	if event.Err != nil {
+		t.Fatalf("event.Err = %v, want nil", event.Err)
+	}
+	if event.Code != 0 || event.HTTPStatus != http.StatusOK || event.Msg != "success" {
+		t.Fatalf("unexpected event: %+v", event)
+	}
+	if event.System || event.Unknown {
+		t.Fatalf("success event should not be system/unknown: %+v", event)
 	}
 }
 
@@ -45,7 +68,24 @@ func TestRendererUsesCatalogForBusinessError(t *testing.T) {
 		WithCatalog(MapCatalog{
 			codeUserNotFound: {MessageKey: "error.user_not_found"},
 		}),
-		WithErrorLogger(func(context.Context, error) { atomic.AddInt32(&logged, 1) }),
+		WithLogger(func(_ context.Context, e LogEvent) {
+			atomic.AddInt32(&logged, 1)
+			if e.Success {
+				t.Fatalf("business error event must not be success")
+			}
+			if e.System {
+				t.Fatalf("business error event must not be system")
+			}
+			if e.Unknown {
+				t.Fatalf("coded business error event must not be unknown")
+			}
+			if e.Code != codeUserNotFound {
+				t.Fatalf("event code = %d, want %d", e.Code, codeUserNotFound)
+			}
+			if e.HTTPStatus != http.StatusNotFound {
+				t.Fatalf("event status = %d, want %d", e.HTTPStatus, http.StatusNotFound)
+			}
+		}),
 		WithTranslator(func(_ context.Context, key string, args ...any) string {
 			if len(args) == 0 {
 				return "translated:" + key
@@ -100,7 +140,24 @@ func TestRendererSystemErrorLogged(t *testing.T) {
 		WithCatalog(MapCatalog{
 			CodeExternalService: {MessageKey: "error.db_error"},
 		}),
-		WithErrorLogger(func(context.Context, error) { atomic.AddInt32(&logged, 1) }),
+		WithLogger(func(_ context.Context, e LogEvent) {
+			atomic.AddInt32(&logged, 1)
+			if e.Success {
+				t.Fatalf("system error event must not be success")
+			}
+			if !e.System {
+				t.Fatalf("system error event should be system")
+			}
+			if e.Unknown {
+				t.Fatalf("coded system error should not be unknown")
+			}
+			if e.Code != CodeExternalService {
+				t.Fatalf("event code = %d, want %d", e.Code, CodeExternalService)
+			}
+			if e.HTTPStatus != http.StatusBadGateway {
+				t.Fatalf("event status = %d, want %d", e.HTTPStatus, http.StatusBadGateway)
+			}
+		}),
 	)
 
 	err := apperr.Wrap(CodeExternalService, errors.New("db down"))
@@ -119,7 +176,21 @@ func TestRendererSystemErrorLogged(t *testing.T) {
 func TestRendererUnknownNonCodedError(t *testing.T) {
 	var logged int32
 	r := NewRenderer(
-		WithErrorLogger(func(context.Context, error) { atomic.AddInt32(&logged, 1) }),
+		WithLogger(func(_ context.Context, e LogEvent) {
+			atomic.AddInt32(&logged, 1)
+			if e.Success {
+				t.Fatalf("unknown error event must not be success")
+			}
+			if !e.System {
+				t.Fatalf("unknown error event should be system")
+			}
+			if !e.Unknown {
+				t.Fatalf("non-coded error event should be unknown")
+			}
+			if e.Code != 599999 || e.HTTPStatus != http.StatusInternalServerError || e.Msg != "unknown" {
+				t.Fatalf("unexpected event: %+v", e)
+			}
+		}),
 		WithUnknownError(599999, http.StatusInternalServerError, "unknown"),
 	)
 
@@ -216,8 +287,14 @@ func TestWithMessageTypedNilReturnsNil(t *testing.T) {
 
 func TestRendererTypedNilAppErrFallsBackToUnknown(t *testing.T) {
 	var logged int32
-	r := NewRenderer(WithErrorLogger(func(context.Context, error) {
+	r := NewRenderer(WithLogger(func(_ context.Context, e LogEvent) {
 		atomic.AddInt32(&logged, 1)
+		if !e.Unknown {
+			t.Fatalf("typed nil should be marked unknown")
+		}
+		if !e.System {
+			t.Fatalf("typed nil should be treated as system")
+		}
 	}))
 
 	var appErr *apperr.Error

@@ -10,6 +10,10 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
+// MetricsFunc 记录 Redis 命令指标。
+// cmd: 命令名 (GET, SET 等); duration: 执行时长; err: 错误 (成功时为 nil, redis.Nil 不算错误)。
+type MetricsFunc func(ctx context.Context, cmd string, duration time.Duration, err error)
+
 const maxLogLength = 500
 
 // Options 定义 Redis 客户端配置
@@ -21,6 +25,7 @@ type Options struct {
 	UserName      string
 	SlowThreshold time.Duration // 慢查询阈值，推荐 100ms
 	Logger        ContextLogger // 可选，默认使用 NoopLogger
+	Metrics       MetricsFunc   // 可选，指标回调
 }
 
 // NewRedisClient 创建 Redis 客户端
@@ -45,7 +50,7 @@ func NewRedisClient(opt *Options) (*redis.Client, error) {
 		logger = NoopLogger{}
 	}
 
-	cli.AddHook(newRedisHook(slowThreshold, logger))
+	cli.AddHook(newRedisHook(slowThreshold, logger, opt.Metrics))
 
 	// Ping 检测连接
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second*3)
@@ -60,12 +65,14 @@ func NewRedisClient(opt *Options) (*redis.Client, error) {
 type redisHook struct {
 	slowThreshold time.Duration
 	logger        ContextLogger
+	metrics       MetricsFunc
 }
 
-func newRedisHook(slowThreshold time.Duration, logger ContextLogger) *redisHook {
+func newRedisHook(slowThreshold time.Duration, logger ContextLogger, metrics MetricsFunc) *redisHook {
 	return &redisHook{
 		slowThreshold: slowThreshold,
 		logger:        logger,
+		metrics:       metrics,
 	}
 }
 
@@ -82,6 +89,7 @@ func (r *redisHook) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
 		duration := time.Since(startTime)
 
 		r.logCmd(ctx, duration, []redis.Cmder{cmd}, err)
+		r.recordMetrics(ctx, duration, []redis.Cmder{cmd}, err)
 		return err
 	}
 }
@@ -93,6 +101,7 @@ func (r *redisHook) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.Pr
 		duration := time.Since(startTime)
 
 		r.logCmd(ctx, duration, cmds, err)
+		r.recordMetrics(ctx, duration, cmds, err)
 		return err
 	}
 }
@@ -115,6 +124,29 @@ func (r *redisHook) logCmd(ctx context.Context, duration time.Duration, cmds []r
 	default:
 		r.logger.Log(ctx, LevelDebug, MsgRedisExecuted, fields)
 	}
+}
+
+// recordMetrics 调用指标回调
+func (r *redisHook) recordMetrics(ctx context.Context, duration time.Duration, cmds []redis.Cmder, err error) {
+	if r.metrics == nil {
+		return
+	}
+
+	// redis.Nil 是正常业务情况，不算错误
+	metricsErr := err
+	if errors.Is(err, redis.Nil) {
+		metricsErr = nil
+	}
+
+	// 为每个命令单独记录指标
+	for _, cmd := range cmds {
+		r.metrics(ctx, extractCmdName(cmd), duration, metricsErr)
+	}
+}
+
+// extractCmdName 从 Cmder 提取命令名 (如 GET, SET, HGET 等)
+func extractCmdName(cmd redis.Cmder) string {
+	return strings.ToUpper(cmd.Name())
 }
 
 // formatCmds 辅助函数：格式化并截断命令

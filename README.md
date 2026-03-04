@@ -18,6 +18,7 @@
 | `retry` | 函数重试机制，支持指数退避、随机抖动等策略 |
 | `signalx` | 优雅关机编排，支持监听终止信号并平滑执行清理钩子 |
 | `notify` | 通知抽象层，支持飞书等多渠道告警，可组合广播 |
+| `suppress` | 高频日志抑制，整合采样 + 限频 + 聚合，零后台 goroutine |
 
 ## 引入方式
 
@@ -71,6 +72,7 @@ import (
     "gitlab.fx696.com/trade/kit/retry"
     "gitlab.fx696.com/trade/kit/signalx"
     "gitlab.fx696.com/trade/kit/notify"
+    "gitlab.fx696.com/trade/kit/suppress"
 )
 ```
 
@@ -242,6 +244,31 @@ multi.Send(ctx, notify.Message{
     Content: "数据库连接池使用率超过 90%",
     Level:   notify.LevelWarning,
 })
+```
+
+### suppress — 高频日志抑制
+
+```go
+// 创建抑制器：10s 窗口，每窗口前 1 条打完整日志
+s := suppress.New(
+    suppress.WithWindow(10*time.Second),
+    suppress.WithFirstN(1),
+)
+
+// 在高频调用路径中
+s.Do(func(e suppress.Event) {
+    if e.IsFirst {
+        log.Printf("慢查询: sql=%s cost=%v", sql, cost)
+    }
+    if e.IsSummary {
+        log.Printf("过去 %v 内共 %d 次慢查询", e.Window, e.Count)
+    }
+})
+
+// 按 key 隔离的多事件源抑制
+g := suppress.NewGroup(suppress.WithWindow(5 * time.Second))
+g.Do("user-query", func(e suppress.Event) { /* ... */ })
+g.Do("order-sync", func(e suppress.Event) { /* ... */ })
 ```
 
 ## 版本管理
