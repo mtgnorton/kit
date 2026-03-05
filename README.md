@@ -276,7 +276,8 @@ g.Do("order-sync", func(e suppress.Event) { /* ... */ })
 推送代码后打 tag 发版：
 
 ```bash
-make tag VERSION=v0.1.0
+git tag v0.1.0
+git push origin v0.1.0
 ```
 
 其他项目指定版本引入：
