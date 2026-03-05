@@ -17,18 +17,18 @@ func define(code int, msgKey string) apperr.Code {
 // 错误码必须是一个 6 位数字：前 3 位数字代表 HTTP 状态码。
 var (
 	// 4xx - 客户端错误
-	CodeBadRequest      = define(400000, "error.bad_request")       // 通用请求错误
-	CodeInvalidParam    = define(400001, "error.invalid_param")     // 参数校验失败
-	CodeUnauthorized    = define(401000, "error.unauthorized")      // 未认证
-	CodeForbidden       = define(403000, "error.forbidden")         // 无权限
-	CodeNotFound        = define(404000, "error.not_found")         // 资源不存在
-	CodeConflict        = define(409000, "error.conflict")          // 资源冲突
-	CodeTooManyRequests = define(429000, "error.too_many_requests") // 请求频率超限
+	CodeBadRequest      = define(400000, "bad_request")       // 通用请求错误
+	CodeInvalidParam    = define(400001, "invalid_param")     // 参数校验失败
+	CodeUnauthorized    = define(401000, "unauthorized")      // 未认证
+	CodeForbidden       = define(403000, "forbidden")         // 无权限
+	CodeNotFound        = define(404000, "not_found")         // 资源不存在
+	CodeConflict        = define(409000, "conflict")          // 资源冲突
+	CodeTooManyRequests = define(429000, "too_many_requests") // 请求频率超限
 
 	// 5xx - 服务端错误
-	CodeInternal           = define(500000, "error.internal")            // 通用内部错误
-	CodeDBError            = define(500001, "error.db_error")            // 数据库错误
-	CodeCacheError         = define(500002, "error.cache_error")         // 缓存错误
-	CodeExternalService    = define(502000, "error.external_service")    // 外部服务错误
-	CodeServiceUnavailable = define(503000, "error.service_unavailable") // 服务不可用
+	CodeInternal           = define(500000, "internal")            // 通用内部错误
+	CodeDBError            = define(500001, "db_error")            // 数据库错误
+	CodeCacheError         = define(500002, "cache_error")         // 缓存错误
+	CodeExternalService    = define(502000, "external_service")    // 外部服务错误
+	CodeServiceUnavailable = define(503000, "service_unavailable") // 服务不可用
 )
