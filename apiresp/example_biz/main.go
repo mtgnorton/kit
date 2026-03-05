@@ -37,25 +37,23 @@ import (
 // 依赖：只依赖 apperr + apiresp，被 logic/handler 层引用
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-// ---- 业务错误码 ----
+// ---- 业务错误码（注册模式：一行同时绑定 Code + MessageKey）----
 
-const (
-	CodeUserNotFound        apperr.Code = 404001
-	CodeOrderExpired        apperr.Code = 400002
-	CodeBalanceInsufficient apperr.Code = 400003
-	CodeAmountNegative      apperr.Code = 400004
-	CodeAmountOverflow      apperr.Code = 400005
-)
+var BizCatalog = apiresp.MapCatalog{}
 
-// ---- 项目 Catalog ----
-
-var BizCatalog = apiresp.MapCatalog{
-	CodeUserNotFound:        {MessageKey: "error.user_not_found"},
-	CodeOrderExpired:        {MessageKey: "error.order_expired"},
-	CodeBalanceInsufficient: {MessageKey: "error.balance_insufficient"},
-	CodeAmountNegative:      {MessageKey: "error.amount_negative"},
-	CodeAmountOverflow:      {MessageKey: "error.amount_overflow"},
+func defineBiz(code int, msgKey string) apperr.Code {
+	c := apperr.Code(code)
+	BizCatalog[c] = apiresp.Descriptor{MessageKey: msgKey}
+	return c
 }
+
+var (
+	CodeUserNotFound        = defineBiz(404001, "user_not_found")       // 用户不存在
+	CodeOrderExpired        = defineBiz(400002, "order_expired")        // 订单已过期
+	CodeBalanceInsufficient = defineBiz(400003, "balance_insufficient") // 余额不足
+	CodeAmountNegative      = defineBiz(400004, "amount_negative")      // 金额为负
+	CodeAmountOverflow      = defineBiz(400005, "amount_overflow")      // 金额溢出
+)
 
 // FullCatalog 合并通用 + 业务 Catalog，在启动时一次性构建
 var FullCatalog = apiresp.MergeCatalogs(apiresp.CommonCatalog, BizCatalog)
