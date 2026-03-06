@@ -18,17 +18,20 @@ import (
 //go:embed locales
 var localesFS embed.FS
 
-// 业务级错误码（项目特有）
-const (
-	CodeUserNotFound        apperr.Code = 404001
-	CodeBalanceInsufficient apperr.Code = 400005
-)
-
 // bizCatalog 项目特有的错误目录
-var bizCatalog = apiresp.MapCatalog{
-	CodeUserNotFound:        {MessageKey: "error.user_not_found"},
-	CodeBalanceInsufficient: {MessageKey: "error.balance_insufficient"},
+var bizCatalog = apiresp.MapCatalog{}
+
+func defineBiz(code int, msgKey string) apperr.Code {
+	c := apperr.Code(code)
+	bizCatalog[c] = apiresp.Descriptor{MessageKey: msgKey}
+	return c
 }
+
+// 业务级错误码（项目特有）
+var (
+	CodeUserNotFound        = defineBiz(404001, "user_not_found")       // 用户不存在
+	CodeBalanceInsufficient = defineBiz(400005, "balance_insufficient") // 余额不足
+)
 
 // User 示例响应数据
 type User struct {
@@ -113,9 +116,9 @@ func caseBusinessByCatalog(renderer *apiresp.Renderer, ctxZh, ctxEn context.Cont
 }
 
 func caseMessageOverrideWithArgs(renderer *apiresp.Renderer, ctxZh, ctxEn context.Context) {
-	fmt.Println("\n>>> 场景 2: WithMessage 覆盖文案并传递动态参数")
+	fmt.Println("\n>>> 场景 2: 错误参数驱动动态文案")
 
-	err := apiresp.WithMessage(apperr.New(CodeBalanceInsufficient), "error.balance_insufficient", 99.99)
+	err := apperr.New(CodeBalanceInsufficient, 99.99)
 
 	status, resp := apiresp.Result[any](renderer, ctxZh, nil, err)
 	fmt.Println("  [zh-CN] 动态参数文案")
@@ -144,7 +147,7 @@ func caseSystemErrorWithCause(renderer *apiresp.Renderer, ctx context.Context, s
 	before := atomic.LoadInt32(systemLogCount)
 
 	dbErr := errors.Wrap(errors.New("database connection failed"), "query user profile failed")
-	err := apiresp.WithMessage(apperr.Wrap(apiresp.CodeDBError, dbErr), "error.db_error")
+	err := apperr.Wrap(apiresp.CodeDBError, dbErr)
 
 	status, resp := apiresp.Result[any](renderer, ctx, nil, err)
 	printResponse(status, resp)

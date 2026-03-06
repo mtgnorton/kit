@@ -1,6 +1,16 @@
 {
-    "error.invalid_param": "Invalid parameter",
-    "error.user_not_found": "User not found",
-    "error.db_error": "Database operation failed",
-    "error.balance_insufficient": "Insufficient balance, requires %.2f"
+    "bad_request": "Bad request",
+    "unauthorized": "Unauthorized",
+    "forbidden": "Forbidden",
+    "not_found": "Resource not found",
+    "conflict": "Resource conflict",
+    "too_many_requests": "Too many requests",
+    "internal": "Internal server error",
+    "cache_error": "Cache access failed",
+    "external_service": "External service error",
+    "service_unavailable": "Service unavailable",
+    "invalid_param": "Invalid parameter",
+    "user_not_found": "User not found",
+    "db_error": "Database operation failed",
+    "balance_insufficient": "Insufficient balance, requires %.2f"
 }

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -66,7 +65,7 @@ func TestRendererUsesCatalogForBusinessError(t *testing.T) {
 
 	r := NewRenderer(
 		WithCatalog(MapCatalog{
-			codeUserNotFound: {MessageKey: "error.user_not_found"},
+			codeUserNotFound: {MessageKey: "user_not_found"},
 		}),
 		WithLogger(func(_ context.Context, e LogEvent) {
 			atomic.AddInt32(&logged, 1)
@@ -103,7 +102,7 @@ func TestRendererUsesCatalogForBusinessError(t *testing.T) {
 	if resp.Code != codeUserNotFound {
 		t.Fatalf("code = %d, want %d", resp.Code, codeUserNotFound)
 	}
-	if resp.Msg != "translated:error.user_not_found" {
+	if resp.Msg != "translated:user_not_found" {
 		t.Fatalf("msg = %q", resp.Msg)
 	}
 	if atomic.LoadInt32(&logged) != 1 {
@@ -111,25 +110,25 @@ func TestRendererUsesCatalogForBusinessError(t *testing.T) {
 	}
 }
 
-func TestRendererMessageAnnotationOverridesCatalogKey(t *testing.T) {
+func TestRendererUsesCatalogKeyAndDynamicArgs(t *testing.T) {
 	r := NewRenderer(
 		WithCatalog(MapCatalog{
-			CodeInvalidParam: {MessageKey: "error.default"},
+			CodeInvalidParam: {MessageKey: "invalid_param_with_field"},
 		}),
 		WithTranslator(func(_ context.Context, key string, args ...any) string {
 			if len(args) == 0 {
 				return "translated:" + key
 			}
-			return "translated:" + fmt.Sprintf(key, args...)
+			return fmt.Sprintf("translated:%s|%v", key, args)
 		}),
 	)
 
-	err := WithMessage(apperr.New(CodeInvalidParam), "error.custom.%s", "x")
+	err := apperr.New(CodeInvalidParam, "age")
 	status, resp := Result(r, context.Background(), any(nil), err)
 	if status != http.StatusBadRequest {
 		t.Fatalf("status = %d, want %d", status, http.StatusBadRequest)
 	}
-	if resp.Msg != "translated:error.custom.x" {
+	if resp.Msg != "translated:invalid_param_with_field|[age]" {
 		t.Fatalf("msg = %q", resp.Msg)
 	}
 }
@@ -138,7 +137,7 @@ func TestRendererSystemErrorLogged(t *testing.T) {
 	var logged int32
 	r := NewRenderer(
 		WithCatalog(MapCatalog{
-			CodeExternalService: {MessageKey: "error.db_error"},
+			CodeExternalService: {MessageKey: "db_error"},
 		}),
 		WithLogger(func(_ context.Context, e LogEvent) {
 			atomic.AddInt32(&logged, 1)
@@ -232,56 +231,26 @@ func TestCommonCatalogLookup(t *testing.T) {
 	if !ok {
 		t.Fatal("CommonCatalog should contain CodeInvalidParam")
 	}
-	if desc.MessageKey != "error.invalid_param" {
-		t.Fatalf("MessageKey = %q, want %q", desc.MessageKey, "error.invalid_param")
+	if desc.MessageKey != "invalid_param" {
+		t.Fatalf("MessageKey = %q, want %q", desc.MessageKey, "invalid_param")
 	}
 }
 
 func TestMergeCatalogs(t *testing.T) {
 	const codeUserNotFound apperr.Code = 404001
 	biz := MapCatalog{
-		codeUserNotFound: {MessageKey: "error.user_not_found"},
+		codeUserNotFound: {MessageKey: "user_not_found"},
 	}
 	merged := MergeCatalogs(CommonCatalog, biz)
 
 	desc, ok := merged.Lookup(codeUserNotFound)
-	if !ok || desc.MessageKey != "error.user_not_found" {
+	if !ok || desc.MessageKey != "user_not_found" {
 		t.Fatalf("merged should contain 404001, got ok=%v desc=%+v", ok, desc)
 	}
 
 	desc, ok = merged.Lookup(CodeInvalidParam)
-	if !ok || desc.MessageKey != "error.invalid_param" {
+	if !ok || desc.MessageKey != "invalid_param" {
 		t.Fatalf("merged should contain CodeInvalidParam, got ok=%v desc=%+v", ok, desc)
-	}
-}
-
-type formatAwareErr struct{}
-
-func (formatAwareErr) Error() string { return "plain" }
-
-func (formatAwareErr) Format(s fmt.State, verb rune) {
-	if verb == 'v' && s.Flag('+') {
-		fmt.Fprint(s, "with-stack")
-		return
-	}
-	fmt.Fprint(s, "plain")
-}
-
-func TestWithMessagePreservesFormatter(t *testing.T) {
-	err := WithMessage(apperr.Wrap(CodeDBError, formatAwareErr{}), "error.db_error")
-	got := fmt.Sprintf("%+v", err)
-	if !strings.Contains(got, "with-stack") {
-		t.Fatalf("formatted error should preserve wrapped formatter output, got: %q", got)
-	}
-}
-
-func TestWithMessageTypedNilReturnsNil(t *testing.T) {
-	var appErr *apperr.Error
-	var err error = appErr
-
-	got := WithMessage(err, "error.any")
-	if got != nil {
-		t.Fatalf("WithMessage typed nil should return nil")
 	}
 }
 

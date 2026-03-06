@@ -87,14 +87,18 @@ const (
     CodeBadRequest apperr.Code = 400001
 )
 
-// 创建带错误码的错误
+// 创建带错误码的错误（可选携带动态参数）
 err := apperr.New(CodeNotFound)
+err = apperr.New(CodeBadRequest, "name")
 
-// 包装底层错误
-err = apperr.Wrap(CodeBadRequest, fmt.Errorf("missing field: name"))
+// 包装底层错误（同样支持动态参数）
+err = apperr.Wrap(CodeBadRequest, fmt.Errorf("missing field: name"), "name")
 
 // 提取错误码
 code, ok := apperr.CodeOf(err)
+
+// 提取动态参数
+args := apperr.ArgsOf(err)
 ```
 
 ### apiresp — 统一响应

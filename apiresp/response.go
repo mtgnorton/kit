@@ -2,7 +2,6 @@ package apiresp
 
 import (
 	"context"
-	"errors"
 	"net/http"
 
 	"gitlab.fx696.com/trade/kit/apperr"
@@ -93,19 +92,7 @@ func extractCode(err error) (apperr.Code, bool) {
 	if err == nil {
 		return 0, false
 	}
-	if code, ok := apperr.CodeOf(err); ok {
-		return code, true
-	}
-	var coded interface {
-		GetCode() apperr.Code
-	}
-	if errors.As(err, &coded) && coded != nil {
-		code := coded.GetCode()
-		if code > 0 {
-			return code, true
-		}
-	}
-	return 0, false
+	return apperr.CodeOf(err)
 }
 
 func (r *Renderer) lookupDescriptor(code apperr.Code) (Descriptor, bool) {
@@ -116,15 +103,8 @@ func (r *Renderer) lookupDescriptor(code apperr.Code) (Descriptor, bool) {
 }
 
 func deriveMessage(r *Renderer, ctx context.Context, err error, desc Descriptor, hasDesc bool) string {
-	var carrier messageCarrier
-	if errors.As(err, &carrier) {
-		key := carrier.GetMessageKey()
-		if key != "" {
-			return r.translate(ctx, key, carrier.GetMessageArgs()...)
-		}
-	}
 	if hasDesc && desc.MessageKey != "" {
-		return r.translate(ctx, desc.MessageKey)
+		return r.translate(ctx, desc.MessageKey, apperr.ArgsOf(err)...)
 	}
 	return ""
 }
