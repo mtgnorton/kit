@@ -15,6 +15,7 @@
 | `redisx` | Redis 客户端封装，内置日志 Hook |
 | `asynqx` | Asynq 异步任务封装，内置 lifecycle/日志/指标/序列化能力 |
 | `redislock` | 基于 Redis 的分布式锁，支持自动续期、自旋等待 |
+| `cronx` | 定时任务封装，支持本地模式与基于 redislock 的分布式互斥执行，内置日志与 Prometheus 指标 |
 | `i18n` | 国际化支持，基于 JSON 文件的多语言翻译 |
 | `convx` | 类型转换工具，支持安全地将任意类型转换为目标类型 |
 | `retry` | 函数重试机制，支持指数退避、随机抖动等策略 |
@@ -71,6 +72,7 @@ import (
     "gitlab.fx696.com/trade/kit/redisx"
     "gitlab.fx696.com/trade/kit/asynqx"
     "gitlab.fx696.com/trade/kit/redislock"
+    "gitlab.fx696.com/trade/kit/cronx"
     "gitlab.fx696.com/trade/kit/i18n"
     "gitlab.fx696.com/trade/kit/convx"
     "gitlab.fx696.com/trade/kit/retry"
@@ -283,7 +285,14 @@ m.Register(worker)
 _ = m.Start(context.Background())
 ```
 
-完整可运行示例见 [asynqx/example/main.go](asynqx/example/main.go)，覆盖以下能力：
+完整可运行示例见 [asynqx/example/main.go](asynqx/example/main.go)，内置两种用法：
+- 最简默认配置（只保留必填项）：
+  `go run ./asynqx/example`
+  或 `ASYNQX_DEMO_PROFILE=simple go run ./asynqx/example`
+- 全量配置（逐项注释说明）：
+  `ASYNQX_DEMO_PROFILE=full go run ./asynqx/example`
+
+全量配置示例覆盖以下能力：
 - `ServeMux + Middleware + ErrorHandler`
 - `Queue` 优先级、`MaxRetry`、`Timeout`
 - `ProcessIn` / `ProcessAt` 延迟与定点任务
@@ -292,6 +301,36 @@ _ = m.Start(context.Background())
 - 与 `lifecycle` 统一托管（`worker`）
 
 说明：`asynqx` 不再内置调度器封装；定时触发建议放到独立定时任务包中，再调用 `asynqx.Client.Enqueue(...)`。
+
+### cronx — 定时任务（本地 + 分布式）
+
+```go
+// 本地模式：每个实例独立触发
+s, _ := cronx.New(
+    cronx.WithMode(cronx.ModeLocal),
+    cronx.WithLogger(myLogger),
+    cronx.WithMetrics(promcronx.DefaultMetrics()),
+)
+
+s.Register("heartbeat", "*/10 * * * * *", func(ctx context.Context) error {
+    return nil
+})
+
+// 分布式模式：触发前先抢 redis 锁，抢到才执行
+mutex := redislock.New(redisClient)
+dist, _ := cronx.New(
+    cronx.WithMode(cronx.ModeRedisLock),
+    cronx.WithMutex(mutex),
+)
+dist.Register("settle", "0 */1 * * * *", settleFn,
+    cronx.WithJobStrictPeriod(time.Minute), // 每个分钟槽最多执行一次（at-most-once）
+)
+```
+
+完整可运行示例见 [cronx/example/main.go](cronx/example/main.go)。
+
+说明：`WithJobStrictPeriod` 的取舍是“宁可丢，不重跑”。
+它解决重复执行问题，但在 Redis 不可用、抢锁超时、实例异常等情况下，某些周期可能被跳过，默认不会自动补偿。
 
 `promasynqx.DefaultMetrics()` 默认提供：
 - `asynq_tasks_total{operation,task_type,queue,status}`
