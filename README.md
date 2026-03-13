@@ -13,6 +13,7 @@
 | `loglevel` | 统一日志级别定义与解析（Debug / Info / Warn / Error） |
 | `gormx` | GORM 连接封装，支持 MySQL / PostgreSQL / SQLite，内置日志适配 |
 | `redisx` | Redis 客户端封装，内置日志 Hook |
+| `asynqx` | Asynq 异步任务封装，内置 lifecycle/日志/指标/序列化能力 |
 | `redislock` | 基于 Redis 的分布式锁，支持自动续期、自旋等待 |
 | `i18n` | 国际化支持，基于 JSON 文件的多语言翻译 |
 | `convx` | 类型转换工具，支持安全地将任意类型转换为目标类型 |
@@ -68,6 +69,7 @@ import (
     "gitlab.fx696.com/trade/kit/loglevel"
     "gitlab.fx696.com/trade/kit/gormx"
     "gitlab.fx696.com/trade/kit/redisx"
+    "gitlab.fx696.com/trade/kit/asynqx"
     "gitlab.fx696.com/trade/kit/redislock"
     "gitlab.fx696.com/trade/kit/i18n"
     "gitlab.fx696.com/trade/kit/convx"
@@ -242,7 +244,63 @@ if err := m.Start(context.Background()); err != nil {
 }
 ```
 
-自定义 `gormx` / `redisx` / `lifecycle` 的 logger 时，`level` 参数统一使用 `loglevel.Level`，常量为 `loglevel.Debug` / `loglevel.Info` / `loglevel.Warn` / `loglevel.Error`。
+### asynqx — Asynq 任务封装
+
+```go
+metrics := promasynqx.DefaultMetrics()
+
+// 1) 创建 worker（实现 lifecycle.Runnable/Cleaner）
+worker, _ := asynqx.NewServer(
+    asynqx.WithServerName("order-worker"),
+    asynqx.WithServerRedisConnOpt(asynq.RedisClientOpt{Addr: "127.0.0.1:6379"}),
+    asynqx.WithServerConfig(asynq.Config{
+        Concurrency: 10,
+        Queues: map[string]int{
+            "critical": 6,
+            "default":  3,
+        },
+    }),
+    asynqx.WithServerHandler(mux), // asynq.ServeMux 或任意 asynq.Handler
+    asynqx.WithServerMetrics(metrics),
+)
+
+// 2) 创建生产者（内置 JSON 序列化）
+producer, _ := asynqx.NewClient(
+    asynqx.WithClientRedisConnOpt(asynq.RedisClientOpt{Addr: "127.0.0.1:6379"}),
+    asynqx.WithClientMetrics(metrics),
+)
+defer producer.Close()
+
+_, _ = producer.Enqueue(context.Background(),
+    "order:create",
+    map[string]any{"order_id": 1001},
+    asynq.Queue("critical"),
+)
+
+// 3) lifecycle 托管 worker
+m := lifecycle.NewManager()
+m.Register(worker)
+_ = m.Start(context.Background())
+```
+
+完整可运行示例见 [asynqx/example/main.go](asynqx/example/main.go)，覆盖以下能力：
+- `ServeMux + Middleware + ErrorHandler`
+- `Queue` 优先级、`MaxRetry`、`Timeout`
+- `ProcessIn` / `ProcessAt` 延迟与定点任务
+- `Unique` / `TaskID` 去重与幂等控制
+- `SkipRetry` / `RevokeTask` 任务结果策略
+- 与 `lifecycle` 统一托管（`worker`）
+
+说明：`asynqx` 不再内置调度器封装；定时触发建议放到独立定时任务包中，再调用 `asynqx.Client.Enqueue(...)`。
+
+`promasynqx.DefaultMetrics()` 默认提供：
+- `asynq_tasks_total{operation,task_type,queue,status}`
+- `asynq_task_duration_seconds{operation,task_type,queue}`
+- `asynq_task_errors_total{operation,task_type,queue,error_kind}`
+
+其中 `error_kind` 默认分类：`retryable` / `skip_retry` / `revoke_task` / `panic` / `duplicate_task` / `task_id_conflict` / `timeout` / `canceled`。
+
+自定义 `gormx` / `redisx` / `asynqx` / `lifecycle` 的 logger 时，`level` 参数统一使用 `loglevel.Level`，常量为 `loglevel.Debug` / `loglevel.Info` / `loglevel.Warn` / `loglevel.Error`。
 
 ### notify — 通知告警
 

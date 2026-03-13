@@ -64,13 +64,13 @@ func main() {
 
 	// 2. 初始化 Redis 客户端
 	// 注：需要替换为实际的 Redis 地址
-	client, err := redisx.NewRedisClient(&redisx.Options{
-		Addr:   "localhost:6379",
-		Logger: myLogger,
+	client, err := redisx.NewRedisClient(
+		redisx.WithAddr("localhost:6379"),
+		redisx.WithLogger(myLogger),
 		// 一行开启内置 Prometheus 指标 (自动注册 redis_commands_total + redis_command_duration_seconds)
 		// 可选配置: promredisx.WithNamespace("myapp"), promredisx.WithBuckets(...)
-		Metrics: promredisx.DefaultMetrics(),
-	})
+		redisx.WithMetrics(promredisx.DefaultMetrics()),
+	)
 	if err != nil {
 		log.Fatalf("Failed to connect Redis: %v", err)
 	}

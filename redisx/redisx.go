@@ -15,46 +15,132 @@ import (
 // cmd: 命令名 (GET, SET 等); duration: 执行时长; err: 错误 (成功时为 nil, redis.Nil 不算错误)。
 type MetricsFunc func(ctx context.Context, cmd string, duration time.Duration, err error)
 
-const maxLogLength = 500
+const (
+	maxLogLength         = 500
+	defaultSlowThreshold = 100 * time.Millisecond
+	defaultPingTimeout   = 3 * time.Second
+)
 
-// Options 定义 Redis 客户端配置
-type Options struct {
-	Addr          string
-	Password      string
-	DB            int
-	MaxRetries    int
-	UserName      string
-	SlowThreshold time.Duration // 慢查询阈值，推荐 100ms
-	Logger        ContextLogger // 可选，默认使用 NoopLogger
-	Metrics       MetricsFunc   // 可选，指标回调
+var ErrAddrRequired = errors.New("redisx: addr is required")
+
+// Config 存储 Redis 客户端配置，请通过 Option 自定义。
+type Config struct {
+	addr          string
+	username      string
+	password      string
+	db            int
+	maxRetries    int
+	slowThreshold time.Duration
+	pingTimeout   time.Duration
+	logger        ContextLogger
+	metrics       MetricsFunc
+}
+
+// Option 配置一个 redisx 客户端实例。
+type Option func(*Config)
+
+func newConfig(opts ...Option) *Config {
+	c := &Config{
+		slowThreshold: defaultSlowThreshold,
+		pingTimeout:   defaultPingTimeout,
+		logger:        NoopLogger{},
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(c)
+		}
+	}
+	return c
+}
+
+// WithAddr 设置 Redis 地址，示例：127.0.0.1:6379。
+func WithAddr(addr string) Option {
+	return func(c *Config) {
+		c.addr = strings.TrimSpace(addr)
+	}
+}
+
+// WithUsername 设置 Redis 用户名（ACL 模式）。
+func WithUsername(username string) Option {
+	return func(c *Config) {
+		c.username = username
+	}
+}
+
+// WithPassword 设置 Redis 密码。
+func WithPassword(password string) Option {
+	return func(c *Config) {
+		c.password = password
+	}
+}
+
+// WithDB 设置 Redis DB 编号。
+func WithDB(db int) Option {
+	return func(c *Config) {
+		c.db = db
+	}
+}
+
+// WithMaxRetries 设置 Redis 命令最大重试次数。
+func WithMaxRetries(n int) Option {
+	return func(c *Config) {
+		c.maxRetries = n
+	}
+}
+
+// WithSlowThreshold 设置慢命令阈值。d <= 0 时保持默认值 100ms。
+func WithSlowThreshold(d time.Duration) Option {
+	return func(c *Config) {
+		if d > 0 {
+			c.slowThreshold = d
+		}
+	}
+}
+
+// WithPingTimeout 设置初始化 Ping 超时。d <= 0 时保持默认值 3s。
+func WithPingTimeout(d time.Duration) Option {
+	return func(c *Config) {
+		if d > 0 {
+			c.pingTimeout = d
+		}
+	}
+}
+
+// WithLogger 注入日志实现；nil 会被忽略。
+func WithLogger(logger ContextLogger) Option {
+	return func(c *Config) {
+		if logger != nil {
+			c.logger = logger
+		}
+	}
+}
+
+// WithMetrics 注入指标回调。
+func WithMetrics(metrics MetricsFunc) Option {
+	return func(c *Config) {
+		c.metrics = metrics
+	}
 }
 
 // NewRedisClient 创建 Redis 客户端
-func NewRedisClient(opt *Options) (*redis.Client, error) {
+func NewRedisClient(opts ...Option) (*redis.Client, error) {
+	cfg := newConfig(opts...)
+	if cfg.addr == "" {
+		return nil, ErrAddrRequired
+	}
+
 	cli := redis.NewClient(&redis.Options{
-		Addr:       opt.Addr,
-		Username:   opt.UserName,
-		Password:   opt.Password,
-		DB:         opt.DB,
-		MaxRetries: opt.MaxRetries,
+		Addr:       cfg.addr,
+		Username:   cfg.username,
+		Password:   cfg.password,
+		DB:         cfg.db,
+		MaxRetries: cfg.maxRetries,
 	})
 
-	// 设置默认慢查询阈值
-	slowThreshold := opt.SlowThreshold
-	if slowThreshold == 0 {
-		slowThreshold = time.Millisecond * 100
-	}
-
-	// 设置默认 Logger
-	logger := opt.Logger
-	if logger == nil {
-		logger = NoopLogger{}
-	}
-
-	cli.AddHook(newRedisHook(slowThreshold, logger, opt.Metrics))
+	cli.AddHook(newRedisHook(cfg.slowThreshold, cfg.logger, cfg.metrics))
 
 	// Ping 检测连接
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second*3)
+	ctx, cancel := context.WithTimeout(context.Background(), cfg.pingTimeout)
 	defer cancel()
 	if err := cli.Ping(ctx).Err(); err != nil {
 		return nil, err

@@ -11,9 +11,9 @@ import (
 
 // Options 配置内置 Prometheus 指标的行为
 type Options struct {
-	Namespace string             // 指标命名空间前缀，如 "myapp"
-	Subsystem string             // 指标子系统名，默认 "redis"
-	Buckets   []float64          // Histogram 桶边界，默认 prometheus.DefBuckets
+	Namespace string                // 指标命名空间前缀，如 "myapp"
+	Subsystem string                // 指标子系统名，默认 "redis"
+	Buckets   []float64             // Histogram 桶边界，默认 prometheus.DefBuckets
 	Registry  prometheus.Registerer // 自定义注册器，默认使用 promauto (全局 DefaultRegisterer)
 }
 
@@ -46,10 +46,10 @@ func WithRegistry(reg prometheus.Registerer) Option {
 //
 // 调用方式：
 //
-//	client, _ := redisx.NewRedisClient(&redisx.Options{
-//	    Addr:    "localhost:6379",
-//	    Metrics: promredisx.DefaultMetrics(),
-//	})
+//	client, _ := redisx.NewRedisClient(
+//	    redisx.WithAddr("localhost:6379"),
+//	    redisx.WithMetrics(promredisx.DefaultMetrics()),
+//	)
 func DefaultMetrics(opts ...Option) redisx.MetricsFunc {
 	o := &Options{
 		Subsystem: "redis",

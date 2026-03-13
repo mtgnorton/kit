@@ -1,0 +1,172 @@
+package asynqx
+
+import (
+	"context"
+	"time"
+
+	"github.com/hibiken/asynq"
+	"gitlab.fx696.com/trade/kit/loglevel"
+)
+
+// ClientConfig 存储生产者配置，请通过 ClientOption 自定义。
+type ClientConfig struct {
+	redisConnOpt       asynq.RedisConnOpt
+	logger             ContextLogger
+	metrics            MetricsFunc
+	serializer         Serializer
+	defaultTaskOptions []asynq.Option
+}
+
+// ClientOption 配置一个 asynqx.Client 实例。
+type ClientOption func(*ClientConfig)
+
+func newClientConfig(opts ...ClientOption) *ClientConfig {
+	cfg := &ClientConfig{}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(cfg)
+		}
+	}
+	return cfg
+}
+
+// WithClientRedisConnOpt 设置 asynq Redis 连接参数。
+func WithClientRedisConnOpt(opt asynq.RedisConnOpt) ClientOption {
+	return func(cfg *ClientConfig) {
+		cfg.redisConnOpt = opt
+	}
+}
+
+// WithClientLogger 设置日志实现。
+func WithClientLogger(logger ContextLogger) ClientOption {
+	return func(cfg *ClientConfig) {
+		cfg.logger = logger
+	}
+}
+
+// WithClientMetrics 设置指标回调。
+func WithClientMetrics(metrics MetricsFunc) ClientOption {
+	return func(cfg *ClientConfig) {
+		cfg.metrics = metrics
+	}
+}
+
+// WithClientSerializer 设置任务序列化实现。
+func WithClientSerializer(serializer Serializer) ClientOption {
+	return func(cfg *ClientConfig) {
+		cfg.serializer = serializer
+	}
+}
+
+// WithClientDefaultTaskOptions 设置默认任务选项（如 Queue、MaxRetry）。
+func WithClientDefaultTaskOptions(opts ...asynq.Option) ClientOption {
+	return func(cfg *ClientConfig) {
+		cfg.defaultTaskOptions = cloneOptions(opts)
+	}
+}
+
+type clientEnqueuer interface {
+	Enqueue(task *asynq.Task, opts ...asynq.Option) (*asynq.TaskInfo, error)
+	Close() error
+}
+
+// Client 封装 asynq.Client，提供统一日志、指标与序列化能力
+type Client struct {
+	client         clientEnqueuer
+	logger         ContextLogger
+	metrics        MetricsFunc
+	serializer     Serializer
+	defaultTaskOpt []asynq.Option
+}
+
+// NewClient 创建生产者
+func NewClient(opts ...ClientOption) (*Client, error) {
+	cfg := newClientConfig(opts...)
+	if cfg.redisConnOpt == nil {
+		return nil, ErrNilRedisConnOpt
+	}
+
+	c := asynq.NewClient(cfg.redisConnOpt)
+	return newClientWithEnqueuer(c, cfg)
+}
+
+func newClientWithEnqueuer(c clientEnqueuer, cfg *ClientConfig) (*Client, error) {
+	if c == nil {
+		return nil, ErrNilClient
+	}
+	if cfg == nil {
+		cfg = &ClientConfig{}
+	}
+
+	return &Client{
+		client:         c,
+		logger:         normalizeLogger(cfg.logger),
+		metrics:        cfg.metrics,
+		serializer:     normalizeSerializer(cfg.serializer),
+		defaultTaskOpt: cloneOptions(cfg.defaultTaskOptions),
+	}, nil
+}
+
+// Raw 返回底层 asynq.Client（非 asynq.Client 时返回 nil）
+func (c *Client) Raw() *asynq.Client {
+	inner, _ := c.client.(*asynq.Client)
+	return inner
+}
+
+// Close 关闭客户端连接
+func (c *Client) Close() error {
+	return c.client.Close()
+}
+
+// Enqueue 序列化 payload 后入队
+func (c *Client) Enqueue(ctx context.Context, taskType string, payload any, opts ...asynq.Option) (*asynq.TaskInfo, error) {
+	task, err := MarshalTask(taskType, payload, c.serializer)
+	if err != nil {
+		return nil, err
+	}
+	return c.EnqueueTask(ctx, task, opts...)
+}
+
+// EnqueueTask 入队已构造的任务
+func (c *Client) EnqueueTask(ctx context.Context, task *asynq.Task, opts ...asynq.Option) (*asynq.TaskInfo, error) {
+	if task == nil {
+		return nil, ErrNilTask
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	mergedOpts := mergeOptions(c.defaultTaskOpt, opts)
+	queue := queueFromOptions(mergedOpts)
+
+	startAt := time.Now()
+	info, err := c.client.Enqueue(task, mergedOpts...)
+	duration := time.Since(startAt)
+
+	fields := LogFields{
+		Component:   componentClient,
+		Operation:   OperationEnqueue,
+		TaskType:    task.Type(),
+		Queue:       queue,
+		Duration:    duration.Milliseconds(),
+		PayloadSize: len(task.Payload()),
+	}
+	if info != nil {
+		fields.TaskID = info.ID
+		fields.Queue = normalizeQueueLabel(info.Queue)
+	}
+
+	if err != nil {
+		fields.Error = err.Error()
+		c.logger.Log(ctx, loglevel.Error, MsgTaskEnqueueFailed, fields)
+	} else {
+		c.logger.Log(ctx, loglevel.Debug, MsgTaskEnqueued, fields)
+	}
+	callMetrics(c.metrics, ctx, OperationEnqueue, task.Type(), fields.Queue, duration, err)
+	return info, err
+}
+
+// DecodePayload 反序列化任务 payload 到 dst
+func (c *Client) DecodePayload(task *asynq.Task, dst any) error {
+	return UnmarshalTaskPayload(task, dst, c.serializer)
+}
