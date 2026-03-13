@@ -69,4 +69,26 @@ func main() {
 	for i := 0; i < 5; i++ {
 		fmt.Printf("  attempt %d → delay %v\n", i, b(i))
 	}
+
+	// ── 示例 5: 自定义每次重试等待时间 ─────────────────────────────
+	fmt.Println("\n=== 示例 5: 自定义每次重试等待时间 ===")
+	calls = 0
+	err = retry.Run(ctx, func(ctx context.Context) error {
+		calls++
+		fmt.Printf("  第 %d 次尝试\n", calls)
+		if calls < 4 {
+			return errors.New("暂时失败")
+		}
+		return nil
+	},
+		retry.WithMaxAttempts(5),
+		retry.WithBackoff(func(attempt int) time.Duration {
+			delays := []time.Duration{1 * time.Second, 3 * time.Second, 10 * time.Second}
+			if attempt < len(delays) {
+				return delays[attempt]
+			}
+			return delays[len(delays)-1]
+		}),
+	)
+	fmt.Printf("  结果: err=%v (共尝试 %d 次)\n", err, calls)
 }

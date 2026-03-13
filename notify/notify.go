@@ -12,8 +12,8 @@ type Level int
 
 const (
 	LevelInfo    Level = iota // 普通信息
-	LevelWarning             // 警告
-	LevelError               // 错误 / 告警
+	LevelWarning              // 警告
+	LevelError                // 错误 / 告警
 )
 
 // String 返回等级的可读标签。

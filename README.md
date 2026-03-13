@@ -16,7 +16,7 @@
 | `i18n` | 国际化支持，基于 JSON 文件的多语言翻译 |
 | `convx` | 类型转换工具，支持安全地将任意类型转换为目标类型 |
 | `retry` | 函数重试机制，支持指数退避、随机抖动等策略 |
-| `signalx` | 优雅关机编排，支持监听终止信号并平滑执行清理钩子 |
+| `lifecycle` | 后台任务生命周期管理，统一启动、信号监听与优雅关闭 |
 | `notify` | 通知抽象层，支持飞书等多渠道告警，可组合广播 |
 | `suppress` | 高频日志抑制，整合采样 + 限频 + 聚合，零后台 goroutine |
 
@@ -70,7 +70,7 @@ import (
     "gitlab.fx696.com/trade/kit/i18n"
     "gitlab.fx696.com/trade/kit/convx"
     "gitlab.fx696.com/trade/kit/retry"
-    "gitlab.fx696.com/trade/kit/signalx"
+    "gitlab.fx696.com/trade/kit/lifecycle"
     "gitlab.fx696.com/trade/kit/notify"
     "gitlab.fx696.com/trade/kit/suppress"
 )
@@ -208,23 +208,22 @@ err := retry.Run(ctx, func(ctx context.Context) error {
 )
 ```
 
-### signalx — 优雅关机
+### lifecycle — 任务生命周期管理
 
 ```go
-// 创建一个管理器，默认 30s 超时
-s := signalx.New(signalx.WithTimeout(10 * time.Second))
+// 创建一个管理器，默认关闭超时 30s
+m := lifecycle.NewManager(
+    lifecycle.WithShutdownTimeout(10 * time.Second),
+)
 
-// 注册关闭钩子 (按 LIFO 顺序执行)
-s.Add("close-redis", func(ctx context.Context) error {
-    return redisCli.Close()
-})
-s.Add("close-db", func(ctx context.Context) error {
-    return sqlDB.Close()
-})
+// 注册后台任务（实现 lifecycle.Runnable）
+// 如需关闭阶段清理，可额外实现 lifecycle.Cleaner（按注册逆序执行）
+m.Register(httpServerRunnable)
+m.Register(metricsWorkerRunnable)
 
-// 阻塞等待系统信号并执行所有钩子
-if err := s.Wait(context.Background()); err != nil {
-    log.Printf("shutdown errors: %v", err)
+// 启动并阻塞：收到 SIGINT/SIGTERM 或任务异常后开始关闭
+if err := m.Start(context.Background()); err != nil {
+    log.Printf("lifecycle exited with error: %v", err)
 }
 ```
 
