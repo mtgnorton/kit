@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/hibiken/asynq"
@@ -75,35 +76,108 @@ func (s *SlogAdapter) Log(ctx context.Context, level loglevel.Level, msg string,
 }
 
 func main() {
+	// 运行方式：
+	// 1) 最简示例（默认）：go run ./asynqx/example
+	// 2) 最简示例（显式）：ASYNQX_DEMO_PROFILE=simple go run ./asynqx/example
+	// 3) 全量配置示例：ASYNQX_DEMO_PROFILE=full go run ./asynqx/example
+	profile := strings.TrimSpace(strings.ToLower(os.Getenv("ASYNQX_DEMO_PROFILE")))
+	if profile == "" {
+		profile = "simple"
+	}
+	if profile == "full" {
+		runFullDemo()
+		return
+	}
+	runSimpleDemo()
+}
+
+func runSimpleDemo() {
+	redisOpt := asynq.RedisClientOpt{Addr: "127.0.0.1:6379"}
+
+	// 最简 worker：只保留必填项
+	mux := asynq.NewServeMux()
+	mux.HandleFunc(taskOrderCreate, func(ctx context.Context, task *asynq.Task) error {
+		var payload createOrderPayload
+		if err := asynqx.UnmarshalTaskPayloadJSON(task, &payload); err != nil {
+			return fmt.Errorf("%w: bad payload", asynq.SkipRetry)
+		}
+		slog.InfoContext(ctx, "simple demo: order created", "order_id", payload.OrderID, "amount_cents", payload.AmountCents)
+		return nil
+	})
+
+	worker, err := asynqx.NewServer(
+		asynqx.WithServerRedisConnOpt(redisOpt), // 必填：asynq Redis 连接参数
+		asynqx.WithServerHandler(mux),           // 必填：任务处理器（ServeMux 或任意 asynq.Handler）
+	)
+	if err != nil {
+		panic(err)
+	}
+
+	// 最简 producer：只保留必填项
+	client, err := asynqx.NewClient(
+		asynqx.WithClientRedisConnOpt(redisOpt), // 必填：asynq Redis 连接参数
+	)
+	if err != nil {
+		panic(err)
+	}
+	defer client.Close()
+
+	// 不传入 Enqueue 选项时，走 asynq 默认行为：
+	// - 默认队列 "default"
+	// - 默认重试策略
+	_, err = client.Enqueue(
+		context.Background(),
+		taskOrderCreate,
+		createOrderPayload{
+			OrderID:        1001,
+			AmountCents:    9988,
+			ForceRetryOnce: false,
+		},
+	)
+	if err != nil {
+		panic(err)
+	}
+
+	// 使用 lifecycle 托管 worker 生命周期
+	manager := lifecycle.NewManager()
+	manager.Register(worker)
+	if err := manager.Start(context.Background()); err != nil {
+		panic(err)
+	}
+}
+
+func runFullDemo() {
 	adapter := NewSlogAdapter()
 	redisOpt := asynq.RedisClientOpt{Addr: "127.0.0.1:6379"}
 	metrics := promasynqx.DefaultMetrics(promasynqx.WithNamespace("demo"))
 
-	// 1) Worker: 体现 asynq 的 ServeMux/Middleware/ErrorHandler/Retry 配置能力
+	// 1) Worker（全量配置）：
+	// - 覆盖命名、连接、并发、队列权重、重试策略、失败判定、错误处理、日志和指标
 	mux := buildServeMux(adapter.logger)
 	worker, err := asynqx.NewServer(
-		asynqx.WithServerName("order-worker"),
-		asynqx.WithServerRedisConnOpt(redisOpt),
+		asynqx.WithServerName("order-worker"),   // Worker 名称（用于 lifecycle/日志定位）
+		asynqx.WithServerRedisConnOpt(redisOpt), // Redis 连接参数（必填）
 		asynqx.WithServerConfig(asynq.Config{
-			Concurrency: 10,
+			Concurrency: 10, // 并发 worker 数
 			Queues: map[string]int{
 				"critical": 6,
 				"default":  3,
 				"low":      1,
-			},
-			StrictPriority: false,
+			}, // 队列权重；值越大，分配到该队列的处理机会越多
+			StrictPriority: false, // false=按权重轮询，true=高优先级队列优先吃满
 			RetryDelayFunc: func(n int, e error, t *asynq.Task) time.Duration {
-				// 示例：自定义线性退避（默认是指数退避）
+				// 自定义重试退避：这里使用线性退避（默认是指数退避）
 				return time.Duration(n) * 5 * time.Second
 			},
 			IsFailure: func(err error) bool {
-				// SkipRetry/RevokeTask 不计失败率
+				// 自定义失败判定：SkipRetry/RevokeTask 不计入失败率
 				if err == nil || errors.Is(err, asynq.SkipRetry) || errors.Is(err, asynq.RevokeTask) {
 					return false
 				}
 				return true
 			},
 			ErrorHandler: asynq.ErrorHandlerFunc(func(ctx context.Context, task *asynq.Task, err error) {
+				// 自定义错误回调：可做告警、审计、额外打点
 				retried, _ := asynq.GetRetryCount(ctx)
 				maxRetry, _ := asynq.GetMaxRetry(ctx)
 				queue, _ := asynq.GetQueueName(ctx)
@@ -118,20 +192,23 @@ func main() {
 				)
 			}),
 		}),
-		asynqx.WithServerHandler(mux),
-		asynqx.WithServerLogger(adapter),
-		asynqx.WithServerMetrics(metrics),
+		asynqx.WithServerHandler(mux),     // 任务处理器（必填）
+		asynqx.WithServerLogger(adapter),  // 注入业务日志适配器
+		asynqx.WithServerMetrics(metrics), // 注入指标回调（如 Prometheus）
 	)
 	if err != nil {
 		panic(err)
 	}
 
-	// 2) Producer: 体现 asynq 的 Queue/MaxRetry/Timeout/ProcessIn/ProcessAt/Unique/TaskID 能力
+	// 2) Producer（全量配置）：
+	// - 覆盖默认重试、日志、指标以及任务级别选项
 	client, err := asynqx.NewClient(
-		asynqx.WithClientRedisConnOpt(redisOpt),
-		asynqx.WithClientLogger(adapter),
-		asynqx.WithClientMetrics(metrics),
-		asynqx.WithClientDefaultTaskOptions(asynq.MaxRetry(8)),
+		asynqx.WithClientRedisConnOpt(redisOpt), // Redis 连接参数（必填）
+		asynqx.WithClientLogger(adapter),        // 注入业务日志适配器
+		asynqx.WithClientMetrics(metrics),       // 注入指标回调
+		asynqx.WithClientDefaultTaskOptions(
+			asynq.MaxRetry(8), // 默认重试次数；可被单次 Enqueue 的 MaxRetry 覆盖
+		),
 	)
 	if err != nil {
 		panic(err)
@@ -143,7 +220,7 @@ func main() {
 		panic(err)
 	}
 
-	// 3) lifecycle 统一托管 worker
+	// 3) lifecycle 托管 worker（统一启动与优雅关闭）
 	manager := lifecycle.NewManager(lifecycle.WithShutdownTimeout(10 * time.Second))
 	manager.Register(worker)
 
@@ -222,7 +299,7 @@ func buildServeMux(logger *slog.Logger) *asynq.ServeMux {
 }
 
 func enqueueDemoTasks(ctx context.Context, client *asynqx.Client, logger *slog.Logger) error {
-	// 立即投递：高优先级 + 自定义 TaskID + 超时 + 去重
+	// 立即投递：演示任务级别配置
 	_, err := client.Enqueue(
 		ctx,
 		taskOrderCreate,
@@ -231,10 +308,10 @@ func enqueueDemoTasks(ctx context.Context, client *asynqx.Client, logger *slog.L
 			AmountCents:    9988,
 			ForceRetryOnce: true,
 		},
-		asynq.Queue("critical"),
-		asynq.TaskID("order-create-1001"),
-		asynq.Timeout(20*time.Second),
-		asynq.Unique(3*time.Minute),
+		asynq.Queue("critical"),           // 指定队列
+		asynq.TaskID("order-create-1001"), // 自定义任务 ID（用于幂等控制）
+		asynq.Timeout(20*time.Second),     // 任务执行超时上限
+		asynq.Unique(3*time.Minute),       // 去重窗口期内相同 payload + type 只接收一次
 	)
 	if err != nil {
 		if errors.Is(err, asynq.ErrDuplicateTask) || errors.Is(err, asynq.ErrTaskIDConflict) {
@@ -252,9 +329,9 @@ func enqueueDemoTasks(ctx context.Context, client *asynqx.Client, logger *slog.L
 			OrderID: 1001,
 			Message: "请尽快完成支付",
 		},
-		asynq.Queue("default"),
-		asynq.ProcessIn(30*time.Second),
-		asynq.MaxRetry(5),
+		asynq.Queue("default"),          // 目标队列
+		asynq.ProcessIn(30*time.Second), // 相对当前时间延迟执行
+		asynq.MaxRetry(5),               // 覆盖 client 默认重试次数
 	); err != nil {
 		return err
 	}
@@ -264,9 +341,9 @@ func enqueueDemoTasks(ctx context.Context, client *asynqx.Client, logger *slog.L
 		ctx,
 		taskOrderSync,
 		syncPayload{Source: "manual"},
-		asynq.Queue("low"),
-		asynq.ProcessAt(time.Now().Add(2*time.Minute)),
-		asynq.MaxRetry(2),
+		asynq.Queue("low"), // 低优先级队列
+		asynq.ProcessAt(time.Now().Add(2*time.Minute)), // 在指定时间点执行
+		asynq.MaxRetry(2), // 仅重试 2 次
 	); err != nil {
 		return err
 	}
