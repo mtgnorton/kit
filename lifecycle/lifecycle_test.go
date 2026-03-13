@@ -7,6 +7,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"gitlab.fx696.com/trade/kit/loglevel"
 )
 
 type testRunnable struct {
@@ -41,7 +43,7 @@ type testLogger struct {
 	calls atomic.Int32
 }
 
-func (l *testLogger) Log(ctx context.Context, level LogLevel, msg string) {
+func (l *testLogger) Log(ctx context.Context, level loglevel.Level, msg string) {
 	l.calls.Add(1)
 }
 

@@ -10,6 +10,7 @@
 | `apiresp` | 统一 API 响应结构，自动映射错误码到 HTTP 状态码，支持 i18n |
 | `cachex` | 基于 sync.Map 的泛型本地缓存，支持 TTL、后台清理、GetOrLoad |
 | `chain` | 中间件链，类似 HTTP middleware 的通用实现 |
+| `loglevel` | 统一日志级别定义与解析（Debug / Info / Warn / Error） |
 | `gormx` | GORM 连接封装，支持 MySQL / PostgreSQL / SQLite，内置日志适配 |
 | `redisx` | Redis 客户端封装，内置日志 Hook |
 | `redislock` | 基于 Redis 的分布式锁，支持自动续期、自旋等待 |
@@ -64,6 +65,7 @@ import (
     "gitlab.fx696.com/trade/kit/apiresp"
     "gitlab.fx696.com/trade/kit/cachex"
     "gitlab.fx696.com/trade/kit/chain"
+    "gitlab.fx696.com/trade/kit/loglevel"
     "gitlab.fx696.com/trade/kit/gormx"
     "gitlab.fx696.com/trade/kit/redisx"
     "gitlab.fx696.com/trade/kit/redislock"
@@ -208,6 +210,19 @@ err := retry.Run(ctx, func(ctx context.Context) error {
 )
 ```
 
+### loglevel — 统一日志级别
+
+```go
+lv, err := loglevel.Parse("info")
+if err != nil {
+    // 非法级别
+}
+
+if loglevel.Warn.Enabled(lv) {
+    // warn 及以上级别会输出
+}
+```
+
 ### lifecycle — 任务生命周期管理
 
 ```go
@@ -226,6 +241,8 @@ if err := m.Start(context.Background()); err != nil {
     log.Printf("lifecycle exited with error: %v", err)
 }
 ```
+
+自定义 `gormx` / `redisx` / `lifecycle` 的 logger 时，`level` 参数统一使用 `loglevel.Level`，常量为 `loglevel.Debug` / `loglevel.Info` / `loglevel.Warn` / `loglevel.Error`。
 
 ### notify — 通知告警
 

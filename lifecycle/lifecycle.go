@@ -16,6 +16,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"gitlab.fx696.com/trade/kit/loglevel"
 )
 
 const (
@@ -29,25 +31,16 @@ var (
 	ErrShutdownTimeout = errors.New("lifecycle: shutdown timeout")
 )
 
-// LogLevel 定义日志级别。
-type LogLevel string
-
-const (
-	LevelInfo  LogLevel = "info"
-	LevelWarn  LogLevel = "warn"
-	LevelError LogLevel = "error"
-)
-
 // Logger 是 lifecycle 需要的最小日志接口。
 // 未注入时默认使用 NoopLogger。
 type Logger interface {
-	Log(ctx context.Context, level LogLevel, msg string)
+	Log(ctx context.Context, level loglevel.Level, msg string)
 }
 
 // NoopLogger 默认空日志实现。
 type NoopLogger struct{}
 
-func (NoopLogger) Log(ctx context.Context, level LogLevel, msg string) {
+func (NoopLogger) Log(ctx context.Context, level loglevel.Level, msg string) {
 }
 
 // Runnable 表示一个可由 Manager 托管的后台任务。
@@ -195,7 +188,7 @@ func (m *Manager) Start(ctx context.Context) error {
 	defer stopSignal()
 
 	logger := opts.logger
-	logf(logger, runCtx, LevelInfo, "[lifecycle] all %d runnables starting", len(runnables))
+	logf(logger, runCtx, loglevel.Info, "[lifecycle] all %d runnables starting", len(runnables))
 
 	var wg sync.WaitGroup
 	var (
@@ -210,15 +203,15 @@ func (m *Manager) Start(ctx context.Context) error {
 		go func() {
 			defer wg.Done()
 
-			logf(logger, runCtx, LevelInfo, "[lifecycle] starting runnable: %s", r.Name())
+			logf(logger, runCtx, loglevel.Info, "[lifecycle] starting runnable: %s", r.Name())
 			err := r.Run(runCtx)
 			if err == nil || errors.Is(err, context.Canceled) {
-				logf(logger, runCtx, LevelInfo, "[lifecycle] runnable stopped: %s", r.Name())
+				logf(logger, runCtx, loglevel.Info, "[lifecycle] runnable stopped: %s", r.Name())
 				return
 			}
 
 			wrapped := fmt.Errorf("runnable %q failed: %w", r.Name(), err)
-			logf(logger, runCtx, LevelError, "[lifecycle] %v", wrapped)
+			logf(logger, runCtx, loglevel.Error, "[lifecycle] %v", wrapped)
 
 			errMu.Lock()
 			runErrs = append(runErrs, wrapped)
@@ -229,13 +222,13 @@ func (m *Manager) Start(ctx context.Context) error {
 		}()
 	}
 
-	logf(logger, runCtx, LevelInfo, "[lifecycle] all %d runnables started, waiting for shutdown signal", len(runnables))
+	logf(logger, runCtx, loglevel.Info, "[lifecycle] all %d runnables started, waiting for shutdown signal", len(runnables))
 
 	select {
 	case <-runCtx.Done():
-		logf(logger, runCtx, LevelInfo, "[lifecycle] shutdown signal received")
+		logf(logger, runCtx, loglevel.Info, "[lifecycle] shutdown signal received")
 	case <-shutdownC:
-		logf(logger, runCtx, LevelError, "[lifecycle] critical error received, initiating shutdown")
+		logf(logger, runCtx, loglevel.Error, "[lifecycle] critical error received, initiating shutdown")
 		cancel()
 	}
 
@@ -269,9 +262,9 @@ func (m *Manager) Start(ctx context.Context) error {
 
 	select {
 	case <-done:
-		logf(logger, runCtx, LevelInfo, "[lifecycle] all runnables stopped")
+		logf(logger, runCtx, loglevel.Info, "[lifecycle] all runnables stopped")
 	case <-timer.C:
-		logf(logger, runCtx, LevelWarn, "[lifecycle] shutdown timeout after %v", opts.shutdownTimeout)
+		logf(logger, runCtx, loglevel.Warn, "[lifecycle] shutdown timeout after %v", opts.shutdownTimeout)
 		retErr = errors.Join(retErr, ErrShutdownTimeout)
 	}
 
@@ -300,10 +293,10 @@ func (m *Manager) runCleanups(ctx context.Context, logger Logger, runnables []Ru
 			continue
 		}
 
-		logf(logger, ctx, LevelInfo, "[lifecycle] cleanup runnable: %s", r.Name())
+		logf(logger, ctx, loglevel.Info, "[lifecycle] cleanup runnable: %s", r.Name())
 		if err := c.Cleanup(ctx); err != nil {
 			wrapped := fmt.Errorf("cleanup runnable %q failed: %w", r.Name(), err)
-			logf(logger, ctx, LevelError, "[lifecycle] %v", wrapped)
+			logf(logger, ctx, loglevel.Error, "[lifecycle] %v", wrapped)
 			errs = append(errs, wrapped)
 		}
 	}
@@ -311,7 +304,7 @@ func (m *Manager) runCleanups(ctx context.Context, logger Logger, runnables []Ru
 	return errors.Join(errs...)
 }
 
-func logf(logger Logger, ctx context.Context, level LogLevel, format string, args ...any) {
+func logf(logger Logger, ctx context.Context, level loglevel.Level, format string, args ...any) {
 	if len(args) == 0 {
 		logger.Log(ctx, level, format)
 		return

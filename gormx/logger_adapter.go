@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"time"
 
+	"gitlab.fx696.com/trade/kit/loglevel"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 )
@@ -54,7 +55,7 @@ func (l *LoggerAdapter) LogMode(level logger.LogLevel) logger.Interface {
 func (l *LoggerAdapter) Info(ctx context.Context, msg string, data ...interface{}) {
 	if l.logLevel >= logger.Info {
 		formattedMsg := fmt.Sprintf(msg, data...)
-		l.logger.Log(ctx, LevelInfo, formattedMsg, LogFields{})
+		l.logger.Log(ctx, loglevel.Info, formattedMsg, LogFields{})
 	}
 }
 
@@ -62,7 +63,7 @@ func (l *LoggerAdapter) Info(ctx context.Context, msg string, data ...interface{
 func (l *LoggerAdapter) Warn(ctx context.Context, msg string, data ...interface{}) {
 	if l.logLevel >= logger.Warn {
 		formattedMsg := fmt.Sprintf(msg, data...)
-		l.logger.Log(ctx, LevelWarn, formattedMsg, LogFields{})
+		l.logger.Log(ctx, loglevel.Warn, formattedMsg, LogFields{})
 	}
 }
 
@@ -70,7 +71,7 @@ func (l *LoggerAdapter) Warn(ctx context.Context, msg string, data ...interface{
 func (l *LoggerAdapter) Error(ctx context.Context, msg string, data ...interface{}) {
 	if l.logLevel >= logger.Error {
 		formattedMsg := fmt.Sprintf(msg, data...)
-		l.logger.Log(ctx, LevelError, formattedMsg, LogFields{})
+		l.logger.Log(ctx, loglevel.Error, formattedMsg, LogFields{})
 	}
 }
 
@@ -99,11 +100,11 @@ func (l *LoggerAdapter) Trace(ctx context.Context, begin time.Time, fc func() (s
 	// ErrRecordNotFound 是正常业务情况，不作为错误记录
 	case err != nil && !errors.Is(err, gorm.ErrRecordNotFound):
 		fields.Error = err.Error()
-		l.logger.Log(ctx, LevelError, MsgSQLFailed, fields)
+		l.logger.Log(ctx, loglevel.Error, MsgSQLFailed, fields)
 	case elapsed > l.slowThreshold && l.slowThreshold != 0 && l.logLevel >= logger.Warn:
-		l.logger.Log(ctx, LevelWarn, MsgSlowSQL, fields)
+		l.logger.Log(ctx, loglevel.Warn, MsgSlowSQL, fields)
 	case l.logLevel >= logger.Info:
-		l.logger.Log(ctx, LevelInfo, MsgSQLExecuted, fields)
+		l.logger.Log(ctx, loglevel.Info, MsgSQLExecuted, fields)
 	}
 }
 

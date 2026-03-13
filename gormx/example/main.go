@@ -10,6 +10,7 @@ import (
 
 	"gitlab.fx696.com/trade/kit/gormx"
 	"gitlab.fx696.com/trade/kit/gormx/promgormx"
+	"gitlab.fx696.com/trade/kit/loglevel"
 	"gorm.io/gorm/logger"
 )
 
@@ -40,7 +41,7 @@ func NewSlogAdapter() *SlogAdapter {
 }
 
 // Log 实现 gormx.ContextLogger 接口
-func (s *SlogAdapter) Log(ctx context.Context, level gormx.LogLevel, msg string, fields gormx.LogFields) {
+func (s *SlogAdapter) Log(ctx context.Context, level loglevel.Level, msg string, fields gormx.LogFields) {
 	// 转换 LogFields 为 slog attrs
 	var attrs []any
 	if fields.SQL != "" {
@@ -62,13 +63,13 @@ func (s *SlogAdapter) Log(ctx context.Context, level gormx.LogLevel, msg string,
 	l := s.logger
 
 	switch level {
-	case gormx.LevelDebug:
+	case loglevel.Debug:
 		l.DebugContext(ctx, msg, attrs...)
-	case gormx.LevelInfo:
+	case loglevel.Info:
 		l.InfoContext(ctx, msg, attrs...)
-	case gormx.LevelWarn:
+	case loglevel.Warn:
 		l.WarnContext(ctx, msg, attrs...)
-	case gormx.LevelError:
+	case loglevel.Error:
 		l.ErrorContext(ctx, msg, attrs...)
 	default:
 		l.InfoContext(ctx, msg, attrs...)

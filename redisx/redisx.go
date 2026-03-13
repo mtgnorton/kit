@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
+	"gitlab.fx696.com/trade/kit/loglevel"
 )
 
 // MetricsFunc 记录 Redis 命令指标。
@@ -118,11 +119,11 @@ func (r *redisHook) logCmd(ctx context.Context, duration time.Duration, cmds []r
 	// redis.Nil 是正常业务情况 (Key不存在)，不作为错误记录
 	case err != nil && !errors.Is(err, redis.Nil):
 		fields.Error = err.Error()
-		r.logger.Log(ctx, LevelError, MsgRedisFailed, fields)
+		r.logger.Log(ctx, loglevel.Error, MsgRedisFailed, fields)
 	case duration > r.slowThreshold && r.slowThreshold != 0:
-		r.logger.Log(ctx, LevelWarn, MsgSlowRedis, fields)
+		r.logger.Log(ctx, loglevel.Warn, MsgSlowRedis, fields)
 	default:
-		r.logger.Log(ctx, LevelDebug, MsgRedisExecuted, fields)
+		r.logger.Log(ctx, loglevel.Debug, MsgRedisExecuted, fields)
 	}
 }
 

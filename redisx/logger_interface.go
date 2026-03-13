@@ -1,15 +1,9 @@
 package redisx
 
-import "context"
+import (
+	"context"
 
-// LogLevel 定义日志级别常量
-type LogLevel string
-
-const (
-	LevelDebug LogLevel = "debug"
-	LevelInfo  LogLevel = "info"
-	LevelWarn  LogLevel = "warn"
-	LevelError LogLevel = "error"
+	"gitlab.fx696.com/trade/kit/loglevel"
 )
 
 // 日志消息常量
@@ -33,11 +27,11 @@ type ContextLogger interface {
 	// level: 日志级别
 	// msg: 消息主体 (不带格式化参数)
 	// fields: 结构化字段
-	Log(ctx context.Context, level LogLevel, msg string, fields LogFields)
+	Log(ctx context.Context, level loglevel.Level, msg string, fields LogFields)
 }
 
 // NoopLogger 默认的空日志实现，防止未注入时 panic
 type NoopLogger struct{}
 
-func (n NoopLogger) Log(ctx context.Context, level LogLevel, msg string, fields LogFields) {
+func (n NoopLogger) Log(ctx context.Context, level loglevel.Level, msg string, fields LogFields) {
 }

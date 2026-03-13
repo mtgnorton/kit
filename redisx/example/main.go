@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 
+	"gitlab.fx696.com/trade/kit/loglevel"
 	"gitlab.fx696.com/trade/kit/redisx"
 	"gitlab.fx696.com/trade/kit/redisx/promredisx"
 )
@@ -28,7 +29,7 @@ func NewSlogAdapter() *SlogAdapter {
 }
 
 // Log 实现 redisx.ContextLogger 接口
-func (s *SlogAdapter) Log(ctx context.Context, level redisx.LogLevel, msg string, fields redisx.LogFields) {
+func (s *SlogAdapter) Log(ctx context.Context, level loglevel.Level, msg string, fields redisx.LogFields) {
 	// 转换 LogFields 为 slog attrs
 	var attrs []any
 	if fields.Command != "" {
@@ -44,13 +45,13 @@ func (s *SlogAdapter) Log(ctx context.Context, level redisx.LogLevel, msg string
 	l := s.logger
 
 	switch level {
-	case redisx.LevelDebug:
+	case loglevel.Debug:
 		l.DebugContext(ctx, msg, attrs...)
-	case redisx.LevelInfo:
+	case loglevel.Info:
 		l.InfoContext(ctx, msg, attrs...)
-	case redisx.LevelWarn:
+	case loglevel.Warn:
 		l.WarnContext(ctx, msg, attrs...)
-	case redisx.LevelError:
+	case loglevel.Error:
 		l.ErrorContext(ctx, msg, attrs...)
 	default:
 		l.InfoContext(ctx, msg, attrs...)

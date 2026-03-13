@@ -8,11 +8,12 @@ import (
 	"time"
 
 	"gitlab.fx696.com/trade/kit/lifecycle"
+	"gitlab.fx696.com/trade/kit/loglevel"
 )
 
 type stdLogger struct{}
 
-func (stdLogger) Log(ctx context.Context, level lifecycle.LogLevel, msg string) {
+func (stdLogger) Log(ctx context.Context, level loglevel.Level, msg string) {
 	log.Printf("[%s] %s", level, msg)
 }
 
