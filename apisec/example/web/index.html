@@ -1,0 +1,755 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>APISEC 闭环浏览器 Demo</title>
+    <link
+      rel="preconnect"
+      href="https://fonts.googleapis.com"
+    />
+    <link
+      rel="preconnect"
+      href="https://fonts.gstatic.com"
+      crossorigin
+    />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;700;900&display=swap"
+      rel="stylesheet"
+    />
+    <style>
+      :root {
+        --bg: #061016;
+        --bg-soft: #0c1a24;
+        --card: rgba(13, 30, 40, 0.76);
+        --line: rgba(255, 255, 255, 0.16);
+        --text: #dff4ff;
+        --muted: #8cb5c8;
+        --primary: #00d2a8;
+        --primary-soft: rgba(0, 210, 168, 0.2);
+        --accent: #ffc857;
+        --danger: #ff6b6b;
+        --ok: #3ddc97;
+        --warn: #f4a261;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        font-family: "Noto Sans SC", sans-serif;
+        color: var(--text);
+        background:
+          radial-gradient(circle at 10% 10%, rgba(0, 210, 168, 0.18), transparent 45%),
+          radial-gradient(circle at 85% 12%, rgba(255, 200, 87, 0.2), transparent 40%),
+          radial-gradient(circle at 50% 100%, rgba(56, 189, 248, 0.16), transparent 45%),
+          var(--bg);
+        min-height: 100vh;
+      }
+
+      body::before {
+        content: "";
+        position: fixed;
+        inset: 0;
+        pointer-events: none;
+        opacity: 0.15;
+        background-image: linear-gradient(
+            rgba(255, 255, 255, 0.06) 1px,
+            transparent 1px
+          ),
+          linear-gradient(90deg, rgba(255, 255, 255, 0.06) 1px, transparent 1px);
+        background-size: 28px 28px;
+      }
+
+      .wrap {
+        width: min(1240px, 94vw);
+        margin: 22px auto 38px;
+        position: relative;
+        z-index: 1;
+      }
+
+      .hero {
+        border: 1px solid var(--line);
+        border-radius: 20px;
+        padding: 22px 24px;
+        backdrop-filter: blur(10px);
+        background: linear-gradient(145deg, rgba(13, 34, 46, 0.95), rgba(11, 23, 31, 0.76));
+        box-shadow: 0 14px 40px rgba(0, 0, 0, 0.35);
+        animation: rise 360ms ease-out both;
+      }
+
+      .hero h1 {
+        margin: 0;
+        font-family: "Chakra Petch", sans-serif;
+        font-size: clamp(30px, 4vw, 44px);
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+      }
+
+      .hero p {
+        margin: 6px 0 0;
+        color: var(--muted);
+        font-size: 14px;
+      }
+
+      .grid {
+        display: grid;
+        grid-template-columns: 430px 1fr;
+        gap: 16px;
+        margin-top: 16px;
+      }
+
+      .panel {
+        border: 1px solid var(--line);
+        border-radius: 18px;
+        background: var(--card);
+        backdrop-filter: blur(10px);
+        box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28);
+        overflow: hidden;
+      }
+
+      .panel-head {
+        padding: 14px 16px;
+        border-bottom: 1px solid var(--line);
+        background: linear-gradient(180deg, rgba(255, 255, 255, 0.06), rgba(255, 255, 255, 0));
+      }
+
+      .panel-head h2 {
+        margin: 0;
+        font-size: 14px;
+        text-transform: uppercase;
+        letter-spacing: 0.09em;
+        font-family: "Chakra Petch", sans-serif;
+      }
+
+      .panel-body {
+        padding: 14px;
+      }
+
+      .group {
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        border-radius: 14px;
+        padding: 12px;
+        margin-bottom: 12px;
+        background: rgba(8, 18, 24, 0.5);
+        animation: rise 420ms ease-out both;
+      }
+
+      .group:nth-child(2) {
+        animation-delay: 70ms;
+      }
+
+      .group:nth-child(3) {
+        animation-delay: 120ms;
+      }
+
+      .group:nth-child(4) {
+        animation-delay: 170ms;
+      }
+
+      .group h3 {
+        margin: 0 0 10px;
+        font-size: 13px;
+        color: var(--accent);
+      }
+
+      .row {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 8px;
+      }
+
+      .row + .row {
+        margin-top: 8px;
+      }
+
+      label {
+        display: block;
+        margin-bottom: 6px;
+        font-size: 12px;
+        color: var(--muted);
+      }
+
+      input {
+        width: 100%;
+        border: 1px solid rgba(255, 255, 255, 0.2);
+        border-radius: 10px;
+        padding: 9px 10px;
+        background: rgba(4, 10, 14, 0.8);
+        color: var(--text);
+        font: inherit;
+      }
+
+      .btns {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+
+      button {
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        border-radius: 999px;
+        padding: 8px 12px;
+        font-family: "Chakra Petch", sans-serif;
+        font-size: 12px;
+        letter-spacing: 0.05em;
+        text-transform: uppercase;
+        color: var(--text);
+        background: rgba(255, 255, 255, 0.06);
+        cursor: pointer;
+        transition: all 180ms ease;
+      }
+
+      button:hover {
+        transform: translateY(-1px);
+        border-color: var(--primary);
+        box-shadow: 0 0 0 4px var(--primary-soft);
+      }
+
+      button.primary {
+        border-color: rgba(0, 210, 168, 0.8);
+        background: linear-gradient(145deg, rgba(0, 210, 168, 0.3), rgba(0, 210, 168, 0.06));
+      }
+
+      button.warn {
+        border-color: rgba(244, 162, 97, 0.8);
+        background: linear-gradient(145deg, rgba(244, 162, 97, 0.22), rgba(244, 162, 97, 0.05));
+      }
+
+      button.danger {
+        border-color: rgba(255, 107, 107, 0.8);
+        background: linear-gradient(145deg, rgba(255, 107, 107, 0.24), rgba(255, 107, 107, 0.05));
+      }
+
+      .status-grid {
+        display: grid;
+        gap: 8px;
+      }
+
+      .status {
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        border-radius: 10px;
+        padding: 8px 10px;
+        background: rgba(2, 8, 12, 0.66);
+      }
+
+      .status strong {
+        display: block;
+        font-size: 11px;
+        color: var(--muted);
+      }
+
+      .status span {
+        display: block;
+        margin-top: 4px;
+        font-size: 13px;
+        word-break: break-all;
+      }
+
+      .log-toolbar {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+      }
+
+      .log-toolbar small {
+        color: var(--muted);
+      }
+
+      .logs {
+        height: 430px;
+        overflow: auto;
+        margin-top: 10px;
+        padding-right: 4px;
+      }
+
+      .log {
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        border-left-width: 4px;
+        border-radius: 12px;
+        padding: 10px 12px;
+        margin-bottom: 8px;
+        background: rgba(0, 0, 0, 0.28);
+      }
+
+      .log.ok {
+        border-left-color: var(--ok);
+      }
+
+      .log.warn {
+        border-left-color: var(--warn);
+      }
+
+      .log.error {
+        border-left-color: var(--danger);
+      }
+
+      .log .title {
+        font-family: "Chakra Petch", sans-serif;
+        font-size: 13px;
+        letter-spacing: 0.03em;
+      }
+
+      .log .meta {
+        margin-top: 4px;
+        color: var(--muted);
+        font-size: 12px;
+      }
+
+      pre {
+        margin: 10px 0 0;
+        max-height: 140px;
+        overflow: auto;
+        border-radius: 8px;
+        background: rgba(2, 8, 12, 0.9);
+        border: 1px solid rgba(255, 255, 255, 0.1);
+        padding: 8px;
+        color: #d7f6ea;
+        font-size: 12px;
+      }
+
+      @keyframes rise {
+        from {
+          opacity: 0;
+          transform: translateY(8px);
+        }
+        to {
+          opacity: 1;
+          transform: translateY(0);
+        }
+      }
+
+      @media (max-width: 1080px) {
+        .grid {
+          grid-template-columns: 1fr;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <section class="hero">
+        <h1>APISEC Browser Console</h1>
+        <p>浏览器版闭环：登录签发 Secret、签名/加密请求、防重放、轮换宽限、公共接口。</p>
+      </section>
+
+      <div class="grid">
+        <section class="panel">
+          <div class="panel-head"><h2>控制台</h2></div>
+          <div class="panel-body">
+            <div class="group">
+              <h3>环境</h3>
+              <label for="baseUrl">Base URL</label>
+              <input id="baseUrl" />
+            </div>
+
+            <div class="group">
+              <h3>Default 模式（Sign）</h3>
+              <div class="row">
+                <div>
+                  <label for="defaultUID">UID</label>
+                  <input id="defaultUID" value="10001" />
+                </div>
+              </div>
+              <div class="btns" style="margin-top: 8px">
+                <button id="btnDefaultLogin" class="primary">default/login</button>
+                <button id="btnDefaultSign">发送 sign</button>
+                <button id="btnDefaultReplay" class="warn">重放 sign</button>
+              </div>
+            </div>
+
+            <div class="group">
+              <h3>Full 模式（Encrypt）</h3>
+              <div class="row">
+                <div>
+                  <label for="fullUID">UID</label>
+                  <input id="fullUID" value="20001" />
+                </div>
+              </div>
+              <div class="btns" style="margin-top: 8px">
+                <button id="btnFullLogin" class="primary">full/login</button>
+                <button id="btnFullEncrypt">发送 encrypt</button>
+                <button id="btnFullRotate" class="warn">rotate secret</button>
+                <button id="btnFullOldSecret">旧 secret 请求</button>
+              </div>
+            </div>
+
+            <div class="group">
+              <h3>公共接口（UID=0）</h3>
+              <div class="btns">
+                <button id="btnPublic" class="primary">发送 public/encrypt</button>
+              </div>
+            </div>
+
+            <div class="group">
+              <h3>状态</h3>
+              <div class="status-grid">
+                <div class="status">
+                  <strong>Default Secret</strong>
+                  <span id="stDefaultSecret">未登录</span>
+                </div>
+                <div class="status">
+                  <strong>Full Secret</strong>
+                  <span id="stFullSecret">未登录</span>
+                </div>
+                <div class="status">
+                  <strong>Full Previous Secret</strong>
+                  <span id="stPrevSecret">无</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <div class="log-toolbar">
+              <h2>运行日志</h2>
+              <button id="btnClearLog" class="danger">清空</button>
+            </div>
+          </div>
+          <div class="panel-body">
+            <small>建议顺序：default/login → sign → 重放；full/login → encrypt → rotate → 旧secret；最后 public。</small>
+            <div id="logs" class="logs"></div>
+          </div>
+        </section>
+      </div>
+    </div>
+
+    <script type="module">
+      const textEncoder = new TextEncoder();
+      const PUBLIC_SECRET = "public-demo-secret";
+
+      const state = {
+        defaultSession: null,
+        fullSession: null,
+        previousFullSecret: "",
+        lastSignRequest: null,
+      };
+
+      const els = {
+        baseUrl: document.querySelector("#baseUrl"),
+        defaultUID: document.querySelector("#defaultUID"),
+        fullUID: document.querySelector("#fullUID"),
+        stDefaultSecret: document.querySelector("#stDefaultSecret"),
+        stFullSecret: document.querySelector("#stFullSecret"),
+        stPrevSecret: document.querySelector("#stPrevSecret"),
+        logs: document.querySelector("#logs"),
+      };
+
+      els.baseUrl.value = window.location.origin || "http://127.0.0.1:18080";
+      refreshStatus();
+
+      bind("#btnDefaultLogin", handleDefaultLogin);
+      bind("#btnDefaultSign", handleDefaultSign);
+      bind("#btnDefaultReplay", handleDefaultReplay);
+      bind("#btnFullLogin", handleFullLogin);
+      bind("#btnFullEncrypt", handleFullEncrypt);
+      bind("#btnFullRotate", handleFullRotate);
+      bind("#btnFullOldSecret", handleFullOldSecret);
+      bind("#btnPublic", handlePublicEncrypt);
+      bind("#btnClearLog", () => {
+        els.logs.innerHTML = "";
+      });
+
+      pushLog("ok", "页面已就绪", "浏览器端 WebCrypto 与后端 Go 接口已连接。");
+
+      function bind(selector, fn) {
+        const el = document.querySelector(selector);
+        el.addEventListener("click", async () => {
+          try {
+            await fn();
+          } catch (err) {
+            pushLog("error", "执行失败", toError(err).message);
+          }
+        });
+      }
+
+      async function handleDefaultLogin() {
+        const uid = toUID(els.defaultUID.value);
+        const data = await postJSON("/default/login", { uid });
+        state.defaultSession = data;
+        state.lastSignRequest = null;
+        refreshStatus();
+        pushLog("ok", "default/login", `uid=${uid} 登录成功`, data);
+      }
+
+      async function handleDefaultSign() {
+        assertSession(state.defaultSession, "请先执行 default/login");
+        const req = await buildSignedRequest(
+          state.defaultSession.uid,
+          state.defaultSession.user_secret,
+          "/default/protected/sign",
+          {
+            action: "create_order",
+            order_id: "SO-" + Date.now(),
+            amount: "88.00",
+          }
+        );
+        state.lastSignRequest = req;
+        const data = await postJSON("/default/protected/sign", req);
+        pushLog("ok", "default/protected/sign", "sign 请求成功", data);
+      }
+
+      async function handleDefaultReplay() {
+        if (!state.lastSignRequest) {
+          throw new Error("没有可重放的请求，请先发送一次 sign 请求");
+        }
+        try {
+          await postJSON("/default/protected/sign", state.lastSignRequest);
+          pushLog("warn", "default/protected/sign", "重放请求未被拦截（异常）");
+        } catch (err) {
+          pushLog("ok", "default/protected/sign", "重放拦截生效: " + toError(err).message);
+        }
+      }
+
+      async function handleFullLogin() {
+        const uid = toUID(els.fullUID.value);
+        const data = await postJSON("/full/login", { uid });
+        state.fullSession = data;
+        state.previousFullSecret = "";
+        refreshStatus();
+        pushLog("ok", "full/login", `uid=${uid} 登录成功`, data);
+      }
+
+      async function handleFullEncrypt() {
+        assertSession(state.fullSession, "请先执行 full/login");
+        const req = await buildEncryptedRequest(
+          state.fullSession.uid,
+          state.fullSession.user_secret,
+          "/full/protected/encrypt",
+          {
+            trade_no: "T-" + Date.now(),
+            amount: "999.00",
+            currency: "USD",
+          }
+        );
+        const data = await postJSON("/full/protected/encrypt", req);
+        pushLog("ok", "full/protected/encrypt", "encrypt 请求成功", data);
+      }
+
+      async function handleFullRotate() {
+        assertSession(state.fullSession, "请先执行 full/login");
+        const uid = state.fullSession.uid;
+        const oldSecret = state.fullSession.user_secret;
+        const data = await postJSON("/full/rotate", { uid });
+        state.previousFullSecret = oldSecret;
+        state.fullSession = data;
+        refreshStatus();
+        pushLog("warn", "full/rotate", "secret 已轮换（旧 secret 将保留 1 分钟宽限）", data);
+      }
+
+      async function handleFullOldSecret() {
+        assertSession(state.fullSession, "请先执行 full/login");
+        if (!state.previousFullSecret) {
+          throw new Error("没有旧 secret，请先执行 full/rotate");
+        }
+        const req = await buildEncryptedRequest(
+          state.fullSession.uid,
+          state.previousFullSecret,
+          "/full/protected/encrypt",
+          {
+            trade_no: "OLD-" + Date.now(),
+            amount: "100.00",
+          }
+        );
+        const data = await postJSON("/full/protected/encrypt", req);
+        pushLog("ok", "full/protected/encrypt", "旧 secret 宽限验证成功", data);
+      }
+
+      async function handlePublicEncrypt() {
+        const req = await buildEncryptedRequest(0, PUBLIC_SECRET, "/full/public/encrypt", {
+          ping: "pong",
+        });
+        const data = await postJSON("/full/public/encrypt", req);
+        pushLog("ok", "full/public/encrypt", "公共接口请求成功", data);
+      }
+
+      async function buildSignedRequest(uid, userSecret, endpoint, params) {
+        return buildRequest(uid, userSecret, endpoint, params, "sign");
+      }
+
+      async function buildEncryptedRequest(uid, userSecret, endpoint, params) {
+        return buildRequest(uid, userSecret, endpoint, params, "encrypt");
+      }
+
+      async function buildRequest(uid, userSecret, endpoint, params, mode) {
+        if (uid < 0) throw new Error("uid 必须 >= 0");
+        if (!userSecret) throw new Error("userSecret 不能为空");
+
+        const clean = normalizeParams(params);
+        const req = {
+          uid,
+          timestamp: Math.floor(Date.now() / 1000),
+          nonce: bytesToHex(crypto.getRandomValues(new Uint8Array(16))),
+          endpoint,
+          mode,
+          sign: "",
+        };
+
+        if (mode === "sign") {
+          req.params = clean;
+        } else {
+          req.cipher = await encryptParams(req, userSecret, clean);
+        }
+        req.sign = await signHex(userSecret, req, clean);
+        return req;
+      }
+
+      async function signHex(secret, req, params) {
+        const key = await crypto.subtle.importKey(
+          "raw",
+          textEncoder.encode(secret),
+          { name: "HMAC", hash: "SHA-256" },
+          false,
+          ["sign"]
+        );
+        const base = signBase(req, params);
+        const sig = await crypto.subtle.sign("HMAC", key, textEncoder.encode(base));
+        return bytesToHex(new Uint8Array(sig));
+      }
+
+      function signBase(req, params) {
+        const keys = Object.keys(params || {})
+          .filter((k) => k && params[k])
+          .sort();
+        const parts = [
+          `uid=${req.uid}`,
+          `timestamp=${req.timestamp}`,
+          `nonce=${queryEscape(req.nonce)}`,
+          `mode=${queryEscape(req.mode)}`,
+          `endpoint=${queryEscape(req.endpoint)}`,
+        ];
+        for (const key of keys) {
+          parts.push(`${queryEscape(key)}=${queryEscape(params[key])}`);
+        }
+        return parts.join("&");
+      }
+
+      async function encryptParams(req, secret, params) {
+        const key = await deriveAESKey(req.uid, secret);
+        const iv = crypto.getRandomValues(new Uint8Array(12));
+        const aad = textEncoder.encode(`${req.uid}|${req.timestamp}|${req.nonce}|${req.mode}|${req.endpoint}`);
+        const plaintext = textEncoder.encode(JSON.stringify(params));
+        const encrypted = await crypto.subtle.encrypt(
+          {
+            name: "AES-GCM",
+            iv,
+            additionalData: aad,
+            tagLength: 128,
+          },
+          key,
+          plaintext
+        );
+        const merged = concatBytes(iv, new Uint8Array(encrypted));
+        return base64urlEncode(merged);
+      }
+
+      async function deriveAESKey(uid, secret) {
+        const material = textEncoder.encode(`${uid}:${secret}`);
+        const hash = await crypto.subtle.digest("SHA-256", material);
+        return crypto.subtle.importKey("raw", hash, "AES-GCM", false, ["encrypt"]);
+      }
+
+      function normalizeParams(params) {
+        const out = {};
+        for (const [key, value] of Object.entries(params || {})) {
+          if (!key || value === "" || value == null) continue;
+          out[key] = String(value);
+        }
+        return out;
+      }
+
+      async function postJSON(path, payload) {
+        const base = els.baseUrl.value.trim().replace(/\/+$/, "");
+        const resp = await fetch(base + path, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        let body = null;
+        try {
+          body = await resp.json();
+        } catch {
+          throw new Error(`请求失败(${path})：HTTP ${resp.status}`);
+        }
+        if (!resp.ok || body.code !== 0) {
+          throw new Error(body.msg || `请求失败(${path})`);
+        }
+        return body.data;
+      }
+
+      function refreshStatus() {
+        els.stDefaultSecret.textContent = maskSecret(state.defaultSession?.user_secret || "未登录");
+        els.stFullSecret.textContent = maskSecret(state.fullSession?.user_secret || "未登录");
+        els.stPrevSecret.textContent = maskSecret(state.previousFullSecret || "无");
+      }
+
+      function maskSecret(v) {
+        if (!v || v === "未登录" || v === "无") return v;
+        if (v.length < 10) return v;
+        return `${v.slice(0, 5)}...${v.slice(-5)}`;
+      }
+
+      function pushLog(type, title, message, payload) {
+        const div = document.createElement("div");
+        div.className = `log ${type}`;
+        const now = new Date().toLocaleTimeString();
+        div.innerHTML = `<div class="title">${escapeHTML(title)}</div>
+          <div class="meta">${escapeHTML(now)} · ${escapeHTML(message)}</div>`;
+        if (payload !== undefined) {
+          const pre = document.createElement("pre");
+          pre.textContent = JSON.stringify(payload, null, 2);
+          div.appendChild(pre);
+        }
+        els.logs.prepend(div);
+      }
+
+      function toUID(v) {
+        const n = Number(v);
+        if (!Number.isInteger(n) || n < 0) throw new Error("UID 必须是 >=0 的整数");
+        return n;
+      }
+
+      function assertSession(session, msg) {
+        if (!session) throw new Error(msg);
+      }
+
+      function toError(err) {
+        return err instanceof Error ? err : new Error(String(err));
+      }
+
+      function escapeHTML(str) {
+        return String(str)
+          .replaceAll("&", "&amp;")
+          .replaceAll("<", "&lt;")
+          .replaceAll(">", "&gt;");
+      }
+
+      function queryEscape(v) {
+        return encodeURIComponent(String(v)).replace(/%20/g, "+");
+      }
+
+      function bytesToHex(bytes) {
+        return [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+      }
+
+      function concatBytes(a, b) {
+        const out = new Uint8Array(a.length + b.length);
+        out.set(a, 0);
+        out.set(b, a.length);
+        return out;
+      }
+
+      function base64urlEncode(bytes) {
+        let raw = "";
+        bytes.forEach((b) => {
+          raw += String.fromCharCode(b);
+        });
+        return btoa(raw).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+      }
+    </script>
+  </body>
+</html>

@@ -1,0 +1,13 @@
+{
+  "name": "apisec-closed-loop-demo",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "client:native": "node --experimental-strip-types frontend.ts",
+    "client": "tsx frontend.ts"
+  },
+  "devDependencies": {
+    "tsx": "^4.20.6",
+    "typescript": "^5.9.3"
+  }
+}

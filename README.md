@@ -8,6 +8,7 @@
 |---|------|
 | `apperr` | 业务错误模型，支持错误码 + 原因链 |
 | `apiresp` | 统一 API 响应结构，自动映射错误码到 HTTP 状态码，支持 i18n |
+| `apisec` | API 安全组件，支持签名验签、参数加解密、时间戳防重放、用户 Secret 轮换 |
 | `cachex` | 基于 sync.Map 的泛型本地缓存，支持 TTL、后台清理、GetOrLoad |
 | `chain` | 中间件链，类似 HTTP middleware 的通用实现 |
 | `loglevel` | 统一日志级别定义与解析（Debug / Info / Warn / Error） |
@@ -65,6 +66,7 @@ go get gitlab.fx696.com/trade/kit@latest
 import (
     "gitlab.fx696.com/trade/kit/apperr"
     "gitlab.fx696.com/trade/kit/apiresp"
+    "gitlab.fx696.com/trade/kit/apisec"
     "gitlab.fx696.com/trade/kit/cachex"
     "gitlab.fx696.com/trade/kit/chain"
     "gitlab.fx696.com/trade/kit/loglevel"
@@ -120,6 +122,51 @@ func handler(w http.ResponseWriter, req *http.Request) {
     json.NewEncoder(w).Encode(resp)
 }
 ```
+
+### apisec — API 安全（签名 / 加密 / 防重放）
+
+```go
+store, err := apisec.NewRedisStore(redisClient) // 默认 Redis 存储实现
+if err != nil {
+    panic(err)
+}
+
+svc, err := apisec.New(
+    apisec.WithStore(store),
+    apisec.WithTimestampWindow(5*time.Minute),
+    apisec.WithSecretTTL(30*time.Minute),
+)
+if err != nil {
+    panic(err)
+}
+defer svc.Close()
+
+// 登录时签发 UserSecret 给客户端
+session, err := svc.IssueSecret(ctx, 1001)
+if err != nil {
+    panic(err)
+}
+
+// 前端构造“加密 + 签名”请求
+req, err := apisec.BuildEncryptedRequest(1001, session.UserSecret, "/v1/order/create", map[string]string{
+    "order_id": "SO-1001",
+    "amount":   "99.00",
+})
+if err != nil {
+    panic(err)
+}
+
+// 服务端验签 + 解密 + 防重复提交
+result, err := svc.VerifyAndDecode(ctx, req)
+if err != nil {
+    panic(err)
+}
+fmt.Println(result.Params["amount"])
+```
+
+完整前后端闭环示例（前端 TypeScript + 后端 Go）见：
+[apisec/example/README.md](apisec/example/README.md)
+启动后访问 `http://127.0.0.1:18080/` 可直接使用浏览器版页面。
 
 响应格式：
 
