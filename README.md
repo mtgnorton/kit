@@ -16,6 +16,7 @@
 | `redisx` | Redis 客户端封装，内置日志 Hook |
 | `asynqx` | Asynq 异步任务封装，内置 lifecycle/日志/指标/序列化能力 |
 | `redislock` | 基于 Redis 的分布式锁，支持自动续期、自旋等待 |
+| `idempotency` | 接口幂等组件，支持 processing/completed 状态流转与结果回放 |
 | `cronx` | 定时任务封装，支持本地模式与基于 redislock 的分布式互斥执行，内置日志与 Prometheus 指标 |
 | `i18n` | 国际化支持，基于 JSON 文件的多语言翻译 |
 | `convx` | 类型转换工具，支持安全地将任意类型转换为目标类型 |
@@ -74,6 +75,7 @@ import (
     "gitlab.fx696.com/trade/kit/redisx"
     "gitlab.fx696.com/trade/kit/asynqx"
     "gitlab.fx696.com/trade/kit/redislock"
+    "gitlab.fx696.com/trade/kit/idempotency"
     "gitlab.fx696.com/trade/kit/cronx"
     "gitlab.fx696.com/trade/kit/i18n"
     "gitlab.fx696.com/trade/kit/convx"
@@ -193,6 +195,62 @@ if err != nil {
 defer lock.Unlock(ctx)
 
 // 执行业务逻辑 ...
+```
+
+### idempotency — 接口幂等
+
+```go
+store, err := idempotency.NewRedisStore(redisClient)
+if err != nil {
+    panic(err)
+}
+
+svc, err := idempotency.New(
+    idempotency.WithStore(store),
+    idempotency.WithProcessingTTL(30*time.Second), // 处理中占位
+    idempotency.WithResultTTL(24*time.Hour),       // 结果回放窗口
+)
+if err != nil {
+    panic(err)
+}
+
+acq, err := svc.Acquire(ctx, &idempotency.AcquireRequest{
+    Scope:       "order",
+    Key:         "create:1001",
+    Fingerprint: "uid=1001&amount=99",
+})
+if err != nil {
+    switch {
+    case errors.Is(err, idempotency.ErrRequestInProgress):
+        // 同 key 同 fingerprint 正在处理中（可返回 202/409）
+    case errors.Is(err, idempotency.ErrKeyConflict):
+        // 同 key 被不同请求体复用（应返回 409）
+    default:
+        panic(err)
+    }
+}
+
+if acq.Replay != nil {
+    // 直接回放历史结果，避免重复执行业务
+    _ = acq.Replay.StatusCode
+    _ = acq.Replay.Body
+    return
+}
+
+// 首次请求，执行业务成功后写入可回放结果
+if err := svc.Complete(ctx, &idempotency.CompleteRequest{
+    Scope:       "order",
+    Key:         "create:1001",
+    Fingerprint: "uid=1001&amount=99",
+    Token:       acq.Token, // 必须原样回传，防止串写
+    StatusCode:  200,
+    Body:        `{"order_id":"1001","status":"created"}`,
+    Headers: map[string]string{
+        "Content-Type": "application/json",
+    },
+}); err != nil {
+    panic(err)
+}
 ```
 
 ### chain — 中间件链
