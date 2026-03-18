@@ -156,3 +156,94 @@ func TestClientEnqueueSerializesPayload(t *testing.T) {
 		t.Fatalf("decoded payload = %+v", got)
 	}
 }
+
+func TestClientEnqueueTaskSyncQueuedState(t *testing.T) {
+	stub := &stubEnqueuer{
+		info: &asynq.TaskInfo{
+			ID:    "task-100",
+			Queue: "critical",
+		},
+	}
+	store := &taskStateStoreRecorder{}
+	client, err := newClientWithEnqueuer(stub, newClientConfig(
+		WithClientTaskStateStore(store),
+	))
+	if err != nil {
+		t.Fatalf("newClientWithEnqueuer returned error: %v", err)
+	}
+
+	ctx := WithTaskRef(context.Background(), TaskRef{BizID: "biz-100"})
+	_, err = client.EnqueueTask(ctx, asynq.NewTask("mail:send", []byte(`{"id":1}`)))
+	if err != nil {
+		t.Fatalf("EnqueueTask returned error: %v", err)
+	}
+
+	if store.QueuedCount() != 1 {
+		t.Fatalf("queued count = %d, want 1", store.QueuedCount())
+	}
+	last, ok := store.LastQueued()
+	if !ok {
+		t.Fatal("expect queued call")
+	}
+	if last.Ref.BizID != "biz-100" || last.TaskID != "task-100" || last.TaskType != "mail:send" || last.Queue != "critical" {
+		t.Fatalf("last queued = %+v", last)
+	}
+}
+
+func TestClientEnqueueTaskSkipQueuedSyncWhenNoTaskRef(t *testing.T) {
+	stub := &stubEnqueuer{
+		info: &asynq.TaskInfo{
+			ID:    "task-100",
+			Queue: "critical",
+		},
+	}
+	store := &taskStateStoreRecorder{}
+	client, err := newClientWithEnqueuer(stub, newClientConfig(
+		WithClientTaskStateStore(store),
+	))
+	if err != nil {
+		t.Fatalf("newClientWithEnqueuer returned error: %v", err)
+	}
+
+	_, err = client.EnqueueTask(context.Background(), asynq.NewTask("mail:send", []byte(`{"id":1}`)))
+	if err != nil {
+		t.Fatalf("EnqueueTask returned error: %v", err)
+	}
+	if store.QueuedCount() != 0 {
+		t.Fatalf("queued count = %d, want 0", store.QueuedCount())
+	}
+}
+
+func TestClientEnqueueTaskQueuedStateErrorShouldNotFailEnqueue(t *testing.T) {
+	stub := &stubEnqueuer{
+		info: &asynq.TaskInfo{
+			ID:    "task-200",
+			Queue: "critical",
+		},
+	}
+	store := &taskStateStoreRecorder{}
+	store.queuedErr.Store(errors.New("db down"))
+	logger := &recordLogger{}
+
+	client, err := newClientWithEnqueuer(stub, newClientConfig(
+		WithClientTaskStateStore(store),
+		WithClientLogger(logger),
+	))
+	if err != nil {
+		t.Fatalf("newClientWithEnqueuer returned error: %v", err)
+	}
+
+	ctx := WithTaskRef(context.Background(), TaskRef{BizID: "biz-200"})
+	_, err = client.EnqueueTask(ctx, asynq.NewTask("mail:send", []byte(`{"id":1}`)))
+	if err != nil {
+		t.Fatalf("EnqueueTask returned error: %v", err)
+	}
+
+	lastLog, ok := logger.Last()
+	if !ok {
+		t.Fatal("expected log call")
+	}
+	if lastLog.msg != MsgTaskStateSyncFail {
+		t.Fatalf("last log = %+v, want state sync fail", lastLog)
+	}
+}

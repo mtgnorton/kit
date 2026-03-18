@@ -12,6 +12,8 @@ const (
 	MsgTaskEnqueueFailed = "asynq task enqueue failed"
 	MsgTaskProcessed     = "asynq task processed"
 	MsgTaskProcessFailed = "asynq task process failed"
+	MsgTaskStateSyncOK   = "asynq task state synced"
+	MsgTaskStateSyncFail = "asynq task state sync failed"
 	MsgServerStarted     = "asynq server started"
 	MsgServerStartFailed = "asynq server start failed"
 	MsgServerStopped     = "asynq server stopped"
@@ -24,6 +26,7 @@ type LogFields struct {
 	TaskType    string // 任务类型
 	Queue       string // 队列名
 	TaskID      string // 任务 ID（可选）
+	State       string // 状态（可选）
 	Duration    int64  // 耗时（毫秒，可选）
 	PayloadSize int    // payload 字节数（可选）
 	RetryCount  int    // 当前重试次数（可选）

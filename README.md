@@ -353,10 +353,11 @@ if err := m.Start(context.Background()); err != nil {
 
 ### asynqx — Asynq 任务封装
 
+`asynqx` 提供统一的异步任务生产/消费封装（日志、指标、序列化、`lifecycle` 托管），并支持可选任务状态持久化。
+
 ```go
 metrics := promasynqx.DefaultMetrics()
 
-// 1) 创建 worker（实现 lifecycle.Runnable/Cleaner）
 worker, _ := asynqx.NewServer(
     asynqx.WithServerName("order-worker"),
     asynqx.WithServerRedisConnOpt(asynq.RedisClientOpt{Addr: "127.0.0.1:6379"}),
@@ -367,11 +368,10 @@ worker, _ := asynqx.NewServer(
             "default":  3,
         },
     }),
-    asynqx.WithServerHandler(mux), // asynq.ServeMux 或任意 asynq.Handler
+    asynqx.WithServerHandler(mux),
     asynqx.WithServerMetrics(metrics),
 )
 
-// 2) 创建生产者（内置 JSON 序列化）
 producer, _ := asynqx.NewClient(
     asynqx.WithClientRedisConnOpt(asynq.RedisClientOpt{Addr: "127.0.0.1:6379"}),
     asynqx.WithClientMetrics(metrics),
@@ -390,22 +390,16 @@ m.Register(worker)
 _ = m.Start(context.Background())
 ```
 
-完整可运行示例见 [asynqx/example/main.go](asynqx/example/main.go)，内置两种用法：
-- 最简默认配置（只保留必填项）：
-  `go run ./asynqx/example`
-  或 `ASYNQX_DEMO_PROFILE=simple go run ./asynqx/example`
-- 全量配置（逐项注释说明）：
-  `ASYNQX_DEMO_PROFILE=full go run ./asynqx/example`
+状态持久化状态机语义：
+- `CREATED`（调用方事务内写入）
+- `QUEUED`（成功入队）
+- `RUNNING`（进入消费生命周期，含重试等待）
+- `SUCCESS | FAILED`（最终态，`FAILED` 表示最终失败）
 
-全量配置示例覆盖以下能力：
-- `ServeMux + Middleware + ErrorHandler`
-- `Queue` 优先级、`MaxRetry`、`Timeout`
-- `ProcessIn` / `ProcessAt` 延迟与定点任务
-- `Unique` / `TaskID` 去重与幂等控制
-- `SkipRetry` / `RevokeTask` 任务结果策略
-- 与 `lifecycle` 统一托管（`worker`）
-
-说明：`asynqx` 不再内置调度器封装；定时触发建议放到独立定时任务包中，再调用 `asynqx.Client.Enqueue(...)`。
+详细文档见：
+- [asynqx/README.md](asynqx/README.md)
+- [asynqx/example/main.go](asynqx/example/main.go)
+- [asynqx/gormasynqx/example/main.go](asynqx/gormasynqx/example/main.go)
 
 ### cronx — 定时任务（本地 + 分布式）
 

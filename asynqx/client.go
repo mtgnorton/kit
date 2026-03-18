@@ -2,6 +2,7 @@ package asynqx
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/hibiken/asynq"
@@ -14,6 +15,7 @@ type ClientConfig struct {
 	logger             ContextLogger
 	metrics            MetricsFunc
 	serializer         Serializer
+	taskStateStore     TaskStateStore
 	defaultTaskOptions []asynq.Option
 }
 
@@ -58,6 +60,13 @@ func WithClientSerializer(serializer Serializer) ClientOption {
 	}
 }
 
+// WithClientTaskStateStore 设置任务状态持久化实现（可选）。
+func WithClientTaskStateStore(store TaskStateStore) ClientOption {
+	return func(cfg *ClientConfig) {
+		cfg.taskStateStore = store
+	}
+}
+
 // WithClientDefaultTaskOptions 设置默认任务选项（如 Queue、MaxRetry）。
 func WithClientDefaultTaskOptions(opts ...asynq.Option) ClientOption {
 	return func(cfg *ClientConfig) {
@@ -76,7 +85,10 @@ type Client struct {
 	logger         ContextLogger
 	metrics        MetricsFunc
 	serializer     Serializer
+	taskStateStore TaskStateStore
 	defaultTaskOpt []asynq.Option
+	now            func() time.Time
+	taskRefFromCtx func(context.Context) (TaskRef, bool)
 }
 
 // NewClient 创建生产者
@@ -103,7 +115,10 @@ func newClientWithEnqueuer(c clientEnqueuer, cfg *ClientConfig) (*Client, error)
 		logger:         normalizeLogger(cfg.logger),
 		metrics:        cfg.metrics,
 		serializer:     normalizeSerializer(cfg.serializer),
+		taskStateStore: cfg.taskStateStore,
 		defaultTaskOpt: cloneOptions(cfg.defaultTaskOptions),
+		now:            time.Now,
+		taskRefFromCtx: TaskRefFromContext,
 	}, nil
 }
 
@@ -161,6 +176,7 @@ func (c *Client) EnqueueTask(ctx context.Context, task *asynq.Task, opts ...asyn
 		c.logger.Log(ctx, loglevel.Error, MsgTaskEnqueueFailed, fields)
 	} else {
 		c.logger.Log(ctx, loglevel.Debug, MsgTaskEnqueued, fields)
+		c.syncQueuedState(ctx, task, info, fields.Queue)
 	}
 	callMetrics(c.metrics, ctx, OperationEnqueue, task.Type(), fields.Queue, duration, err)
 	return info, err
@@ -169,4 +185,48 @@ func (c *Client) EnqueueTask(ctx context.Context, task *asynq.Task, opts ...asyn
 // DecodePayload 反序列化任务 payload 到 dst
 func (c *Client) DecodePayload(task *asynq.Task, dst any) error {
 	return UnmarshalTaskPayload(task, dst, c.serializer)
+}
+
+func (c *Client) syncQueuedState(ctx context.Context, task *asynq.Task, info *asynq.TaskInfo, queue string) {
+	if c.taskStateStore == nil || task == nil || info == nil {
+		return
+	}
+	taskID := strings.TrimSpace(info.ID)
+	if taskID == "" {
+		return
+	}
+
+	ref, ok := c.taskRefFromCtx(ctx)
+	if !ok {
+		return
+	}
+
+	input := MarkQueuedInput{
+		Ref:      ref,
+		TaskID:   taskID,
+		TaskType: task.Type(),
+		Queue:    normalizeQueueLabel(queue),
+		QueuedAt: c.now(),
+	}
+	if err := c.taskStateStore.MarkQueued(ctx, input); err != nil {
+		c.logger.Log(ctx, loglevel.Error, MsgTaskStateSyncFail, LogFields{
+			Component: componentClient,
+			Operation: "mark_queued",
+			TaskType:  task.Type(),
+			Queue:     normalizeQueueLabel(queue),
+			TaskID:    taskID,
+			State:     string(TaskStateQueued),
+			Error:     err.Error(),
+		})
+		return
+	}
+
+	c.logger.Log(ctx, loglevel.Debug, MsgTaskStateSyncOK, LogFields{
+		Component: componentClient,
+		Operation: "mark_queued",
+		TaskType:  task.Type(),
+		Queue:     normalizeQueueLabel(queue),
+		TaskID:    taskID,
+		State:     string(TaskStateQueued),
+	})
 }

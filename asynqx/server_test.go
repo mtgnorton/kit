@@ -37,7 +37,7 @@ func TestServerRunAndCleanup(t *testing.T) {
 
 	server := newServerWithRunner("", runner, asynq.HandlerFunc(func(ctx context.Context, task *asynq.Task) error {
 		return nil
-	}), logger, metrics.Fn)
+	}), logger, metrics.Fn, nil)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -107,7 +107,7 @@ func TestServerWrappedHandlerError(t *testing.T) {
 
 	server := newServerWithRunner("", runner, asynq.HandlerFunc(func(ctx context.Context, task *asynq.Task) error {
 		return processErr
-	}), logger, metrics.Fn)
+	}), logger, metrics.Fn, nil)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -139,7 +139,7 @@ func TestServerRunStartError(t *testing.T) {
 	logger := &recordLogger{}
 	server := newServerWithRunner("", runner, asynq.HandlerFunc(func(ctx context.Context, task *asynq.Task) error {
 		return nil
-	}), logger, nil)
+	}), logger, nil, nil)
 
 	err := server.Run(context.Background())
 	if !errors.Is(err, startErr) {
@@ -154,7 +154,7 @@ func TestServerCleanupIdempotent(t *testing.T) {
 	runner := &stubServerRunner{}
 	server := newServerWithRunner("", runner, asynq.HandlerFunc(func(ctx context.Context, task *asynq.Task) error {
 		return nil
-	}), NoopLogger{}, nil)
+	}), NoopLogger{}, nil, nil)
 
 	_ = server.Cleanup(context.Background())
 	server.Shutdown()
@@ -162,5 +162,109 @@ func TestServerCleanupIdempotent(t *testing.T) {
 
 	if runner.shutdownCalls != 1 {
 		t.Fatalf("shutdownCalls = %d, want 1", runner.shutdownCalls)
+	}
+}
+
+func TestServerSyncTaskStateOnSuccess(t *testing.T) {
+	runner := &stubServerRunner{started: make(chan struct{})}
+	store := &taskStateStoreRecorder{}
+	server := newServerWithRunner("", runner, asynq.HandlerFunc(func(ctx context.Context, task *asynq.Task) error {
+		return nil
+	}), NoopLogger{}, nil, store)
+	server.taskIDFromCtx = func(context.Context) string { return "task-1" }
+	server.retryMetaFromCtx = func(context.Context) (int, int) { return 0, 3 }
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- server.Run(ctx)
+	}()
+	<-runner.started
+
+	if err := runner.handler.ProcessTask(context.Background(), asynq.NewTask("mail:send", []byte(`{}`))); err != nil {
+		t.Fatalf("ProcessTask returned error: %v", err)
+	}
+	if store.RunningCount() != 1 {
+		t.Fatalf("running count = %d, want 1", store.RunningCount())
+	}
+	if store.SuccessCount() != 1 {
+		t.Fatalf("success count = %d, want 1", store.SuccessCount())
+	}
+	if store.FailedCount() != 0 {
+		t.Fatalf("failed count = %d, want 0", store.FailedCount())
+	}
+
+	cancel()
+	<-done
+}
+
+func TestServerSkipSyncOnRetryableFailure(t *testing.T) {
+	runner := &stubServerRunner{started: make(chan struct{})}
+	store := &taskStateStoreRecorder{}
+	server := newServerWithRunner("", runner, asynq.HandlerFunc(func(ctx context.Context, task *asynq.Task) error {
+		return errors.New("temporary error")
+	}), NoopLogger{}, nil, store)
+	server.taskIDFromCtx = func(context.Context) string { return "task-2" }
+	server.retryMetaFromCtx = func(context.Context) (int, int) { return 1, 3 } // 中间重试阶段
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- server.Run(ctx)
+	}()
+	<-runner.started
+
+	_ = runner.handler.ProcessTask(context.Background(), asynq.NewTask("mail:send", []byte(`{}`)))
+	if store.RunningCount() != 0 {
+		t.Fatalf("running count = %d, want 0", store.RunningCount())
+	}
+	if store.FailedCount() != 0 {
+		t.Fatalf("failed count = %d, want 0", store.FailedCount())
+	}
+
+	cancel()
+	<-done
+}
+
+func TestServerMarkFinalFailed(t *testing.T) {
+	runner := &stubServerRunner{started: make(chan struct{})}
+	store := &taskStateStoreRecorder{}
+	server := newServerWithRunner("", runner, asynq.HandlerFunc(func(ctx context.Context, task *asynq.Task) error {
+		return errors.New("still failing")
+	}), NoopLogger{}, nil, store)
+	server.taskIDFromCtx = func(context.Context) string { return "task-3" }
+	server.retryMetaFromCtx = func(context.Context) (int, int) { return 3, 3 } // 最终失败
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- server.Run(ctx)
+	}()
+	<-runner.started
+
+	_ = runner.handler.ProcessTask(context.Background(), asynq.NewTask("mail:send", []byte(`{}`)))
+	if store.FailedCount() != 1 {
+		t.Fatalf("failed count = %d, want 1", store.FailedCount())
+	}
+
+	cancel()
+	<-done
+}
+
+func TestIsFinalFailure(t *testing.T) {
+	if isFinalFailure(nil, 0, 3) {
+		t.Fatal("nil error should not be final failure")
+	}
+	if !isFinalFailure(asynq.SkipRetry, 0, 3) {
+		t.Fatal("SkipRetry should be final failure")
+	}
+	if !isFinalFailure(asynq.RevokeTask, 0, 3) {
+		t.Fatal("RevokeTask should be final failure")
+	}
+	if !isFinalFailure(errors.New("x"), 3, 3) {
+		t.Fatal("retried >= maxRetry should be final failure")
+	}
+	if isFinalFailure(errors.New("x"), 1, 3) {
+		t.Fatal("middle retry should not be final failure")
 	}
 }

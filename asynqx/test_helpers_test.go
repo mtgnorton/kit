@@ -3,6 +3,7 @@ package asynqx
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"gitlab.fx696.com/trade/kit/loglevel"
@@ -78,4 +79,91 @@ func (m *metricsRecorder) Last() (metricCall, bool) {
 		return metricCall{}, false
 	}
 	return m.calls[len(m.calls)-1], true
+}
+
+type taskStateStoreRecorder struct {
+	mu sync.Mutex
+
+	queuedCalls  []MarkQueuedInput
+	runningCalls []MarkRunningInput
+	successCalls []MarkSuccessInput
+	failedCalls  []MarkFailedInput
+
+	queuedErr  atomic.Value
+	runningErr atomic.Value
+	successErr atomic.Value
+	failedErr  atomic.Value
+}
+
+func (s *taskStateStoreRecorder) MarkQueued(ctx context.Context, in MarkQueuedInput) error {
+	s.mu.Lock()
+	s.queuedCalls = append(s.queuedCalls, in)
+	s.mu.Unlock()
+	if v := s.queuedErr.Load(); v != nil {
+		return v.(error)
+	}
+	return nil
+}
+
+func (s *taskStateStoreRecorder) MarkRunning(ctx context.Context, in MarkRunningInput) error {
+	s.mu.Lock()
+	s.runningCalls = append(s.runningCalls, in)
+	s.mu.Unlock()
+	if v := s.runningErr.Load(); v != nil {
+		return v.(error)
+	}
+	return nil
+}
+
+func (s *taskStateStoreRecorder) MarkSuccess(ctx context.Context, in MarkSuccessInput) error {
+	s.mu.Lock()
+	s.successCalls = append(s.successCalls, in)
+	s.mu.Unlock()
+	if v := s.successErr.Load(); v != nil {
+		return v.(error)
+	}
+	return nil
+}
+
+func (s *taskStateStoreRecorder) MarkFailed(ctx context.Context, in MarkFailedInput) error {
+	s.mu.Lock()
+	s.failedCalls = append(s.failedCalls, in)
+	s.mu.Unlock()
+	if v := s.failedErr.Load(); v != nil {
+		return v.(error)
+	}
+	return nil
+}
+
+func (s *taskStateStoreRecorder) QueuedCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.queuedCalls)
+}
+
+func (s *taskStateStoreRecorder) RunningCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.runningCalls)
+}
+
+func (s *taskStateStoreRecorder) SuccessCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.successCalls)
+}
+
+func (s *taskStateStoreRecorder) FailedCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.failedCalls)
+}
+
+func (s *taskStateStoreRecorder) LastQueued() (MarkQueuedInput, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.queuedCalls) == 0 {
+		return MarkQueuedInput{}, false
+	}
+	return s.queuedCalls[len(s.queuedCalls)-1], true
 }
