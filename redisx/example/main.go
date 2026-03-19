@@ -41,6 +41,12 @@ func (s *SlogAdapter) Log(ctx context.Context, level loglevel.Level, msg string,
 	if fields.Error != "" {
 		attrs = append(attrs, slog.String("error", fields.Error))
 	}
+	if fields.TraceID != "" {
+		attrs = append(attrs, slog.String("trace_id", fields.TraceID))
+	}
+	if fields.SpanID != "" {
+		attrs = append(attrs, slog.String("span_id", fields.SpanID))
+	}
 
 	l := s.logger
 

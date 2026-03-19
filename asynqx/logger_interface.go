@@ -32,6 +32,8 @@ type LogFields struct {
 	RetryCount  int    // 当前重试次数（可选）
 	MaxRetry    int    // 最大重试次数（可选）
 	Error       string // 错误信息（可选）
+	TraceID     string // Trace ID (可选，可能为空)
+	SpanID      string // Span ID (可选，可能为空)
 }
 
 // ContextLogger 是 asynqx 唯一需要的日志接口

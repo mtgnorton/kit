@@ -173,9 +173,9 @@ func (c *Client) EnqueueTask(ctx context.Context, task *asynq.Task, opts ...asyn
 
 	if err != nil {
 		fields.Error = err.Error()
-		c.logger.Log(ctx, loglevel.Error, MsgTaskEnqueueFailed, fields)
+		c.logger.Log(ctx, loglevel.Error, MsgTaskEnqueueFailed, withTraceFields(ctx, fields))
 	} else {
-		c.logger.Log(ctx, loglevel.Debug, MsgTaskEnqueued, fields)
+		c.logger.Log(ctx, loglevel.Debug, MsgTaskEnqueued, withTraceFields(ctx, fields))
 		c.syncQueuedState(ctx, task, info, fields.Queue)
 	}
 	callMetrics(c.metrics, ctx, OperationEnqueue, task.Type(), fields.Queue, duration, err)
@@ -209,7 +209,7 @@ func (c *Client) syncQueuedState(ctx context.Context, task *asynq.Task, info *as
 		QueuedAt: c.now(),
 	}
 	if err := c.taskStateStore.MarkQueued(ctx, input); err != nil {
-		c.logger.Log(ctx, loglevel.Error, MsgTaskStateSyncFail, LogFields{
+		c.logger.Log(ctx, loglevel.Error, MsgTaskStateSyncFail, withTraceFields(ctx, LogFields{
 			Component: componentClient,
 			Operation: "mark_queued",
 			TaskType:  task.Type(),
@@ -217,16 +217,16 @@ func (c *Client) syncQueuedState(ctx context.Context, task *asynq.Task, info *as
 			TaskID:    taskID,
 			State:     string(TaskStateQueued),
 			Error:     err.Error(),
-		})
+		}))
 		return
 	}
 
-	c.logger.Log(ctx, loglevel.Debug, MsgTaskStateSyncOK, LogFields{
+	c.logger.Log(ctx, loglevel.Debug, MsgTaskStateSyncOK, withTraceFields(ctx, LogFields{
 		Component: componentClient,
 		Operation: "mark_queued",
 		TaskType:  task.Type(),
 		Queue:     normalizeQueueLabel(queue),
 		TaskID:    taskID,
 		State:     string(TaskStateQueued),
-	})
+	}))
 }

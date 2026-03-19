@@ -1,6 +1,7 @@
 package cronx
 
 import (
+	"context"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -14,11 +15,12 @@ import (
 // Config 存储 Scheduler 配置，请通过 Option 自定义。
 // 所有字段均为私有，仅通过 functional options 赋值，防止构造后被外部篡改。
 type Config struct {
-	name               string          // 调度器实例名，用于日志和指标区分
-	mode               Mode            // local 或 redislock
-	location           *time.Location  // cron 表达式解析时区
-	logger             ContextLogger   // 结构化日志实现
-	metrics            MetricsFunc     // 指标上报回调
+	name               string         // 调度器实例名，用于日志和指标区分
+	mode               Mode           // local 或 redislock
+	location           *time.Location // cron 表达式解析时区
+	logger             ContextLogger  // 结构化日志实现
+	metrics            MetricsFunc    // 指标上报回调
+	execCtxBuilder     ExecutionContextBuilder
 	mutex              redislock.Mutex // 分布式锁底层实现（仅 redislock 模式必填）
 	lockPrefix         string          // Redis 锁 key 前缀
 	lockTTL            time.Duration   // 默认执行锁 TTL
@@ -32,6 +34,28 @@ type Config struct {
 
 // Option 配置一个 Scheduler 实例。
 type Option func(*Config)
+
+// JobMeta 描述一次任务触发的元信息。
+// 可用于构建任务执行上下文（例如注入 trace、统一标签等）。
+type JobMeta struct {
+	Scheduler  string
+	Mode       Mode
+	JobName    string
+	Spec       string
+	EntryID    int64
+	LockKey    string
+	Concurrent bool
+	Period     time.Duration
+}
+
+// ExecutionContextBuilder 构建一次任务执行的上下文。
+// 返回值：
+//   - ctx: 本次任务全链路使用的根上下文（nil 时回退到 context.Background）
+//   - finish: 任务结束回调（可选），会在 executeJob 收敛路径上收到最终 status/err
+//
+// status 取值见 status 常量（StatusSuccess/StatusError/StatusTimeout/...）。
+// err 在成功和被动跳过场景下通常为 nil。
+type ExecutionContextBuilder func(meta JobMeta) (ctx context.Context, finish func(status string, err error))
 
 // newConfig 构造默认配置并应用用户 options。
 // 核心职责：提供安全的默认值，确保零配置即可运行（ModeLocal）。
@@ -109,6 +133,16 @@ func WithLogger(logger ContextLogger) Option {
 func WithMetrics(metrics MetricsFunc) Option {
 	return func(c *Config) {
 		c.metrics = metrics
+	}
+}
+
+// WithExecutionContextBuilder 设置任务执行上下文构建器。
+// 典型用途：为每次 cron 触发创建新的 trace root、注入统一上下文字段。
+func WithExecutionContextBuilder(builder ExecutionContextBuilder) Option {
+	return func(c *Config) {
+		if builder != nil {
+			c.execCtxBuilder = builder
+		}
 	}
 }
 
@@ -254,9 +288,9 @@ func WithJobLockTTL(ttl time.Duration) JobOption {
 // 2. 如果实例全挂、Redis 异常或抢锁超时，该周期可能丢失，不会自动补跑。
 // 3. 该模式依赖 redislock（需要 ModeRedisLock + WithMutex）。
 // 4. period 不强制与 cron spec 对齐，但生产建议尽量对齐：
-//    - period == spec 间隔：语义最直观，通常首选。
-//    - period > spec 间隔：会主动降频，多个触发会落到同一槽被跳过。
-//    - period < spec 间隔：去重收益通常较小，且在多实例触发抖动时更容易跨槽。
+//   - period == spec 间隔：语义最直观，通常首选。
+//   - period > spec 间隔：会主动降频，多个触发会落到同一槽被跳过。
+//   - period < spec 间隔：去重收益通常较小，且在多实例触发抖动时更容易跨槽。
 //
 // 例子：period=1m 时，同一 job 在同一个分钟槽内，最多只有一个实例能执行一次。
 func WithJobStrictPeriod(period time.Duration) JobOption {

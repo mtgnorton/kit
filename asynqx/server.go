@@ -170,18 +170,18 @@ func (s *Server) Run(ctx context.Context) error {
 	}
 
 	if err := s.server.Start(s.wrapHandler(s.handler)); err != nil {
-		s.logger.Log(ctx, loglevel.Error, MsgServerStartFailed, LogFields{
+		s.logger.Log(ctx, loglevel.Error, MsgServerStartFailed, withTraceFields(ctx, LogFields{
 			Component: componentServer,
 			Operation: "start",
 			Error:     err.Error(),
-		})
+		}))
 		return err
 	}
 
-	s.logger.Log(ctx, loglevel.Info, MsgServerStarted, LogFields{
+	s.logger.Log(ctx, loglevel.Info, MsgServerStarted, withTraceFields(ctx, LogFields{
 		Component: componentServer,
 		Operation: "start",
-	})
+	}))
 
 	select {
 	case <-ctx.Done():
@@ -189,10 +189,10 @@ func (s *Server) Run(ctx context.Context) error {
 	}
 	s.shutdown()
 
-	s.logger.Log(ctx, loglevel.Info, MsgServerStopped, LogFields{
+	s.logger.Log(ctx, loglevel.Info, MsgServerStopped, withTraceFields(ctx, LogFields{
 		Component: componentServer,
 		Operation: "stop",
-	})
+	}))
 	return nil
 }
 
@@ -240,9 +240,9 @@ func (s *Server) wrapHandler(next asynq.Handler) asynq.Handler {
 
 		if err != nil {
 			fields.Error = err.Error()
-			s.logger.Log(ctx, loglevel.Error, MsgTaskProcessFailed, fields)
+			s.logger.Log(ctx, loglevel.Error, MsgTaskProcessFailed, withTraceFields(ctx, fields))
 		} else {
-			s.logger.Log(ctx, loglevel.Debug, MsgTaskProcessed, fields)
+			s.logger.Log(ctx, loglevel.Debug, MsgTaskProcessed, withTraceFields(ctx, fields))
 		}
 
 		s.syncFinalState(ctx, task, taskID, retried, maxRetry, err)
@@ -263,7 +263,7 @@ func (s *Server) syncRunningState(ctx context.Context, task *asynq.Task, taskID 
 		TaskID:    taskID,
 		RunningAt: s.now(),
 	}); err != nil {
-		s.logger.Log(ctx, loglevel.Error, MsgTaskStateSyncFail, LogFields{
+		s.logger.Log(ctx, loglevel.Error, MsgTaskStateSyncFail, withTraceFields(ctx, LogFields{
 			Component: componentServer,
 			Operation: "mark_running",
 			TaskType:  task.Type(),
@@ -271,17 +271,17 @@ func (s *Server) syncRunningState(ctx context.Context, task *asynq.Task, taskID 
 			TaskID:    taskID,
 			State:     string(TaskStateRunning),
 			Error:     err.Error(),
-		})
+		}))
 		return
 	}
-	s.logger.Log(ctx, loglevel.Debug, MsgTaskStateSyncOK, LogFields{
+	s.logger.Log(ctx, loglevel.Debug, MsgTaskStateSyncOK, withTraceFields(ctx, LogFields{
 		Component: componentServer,
 		Operation: "mark_running",
 		TaskType:  task.Type(),
 		Queue:     queueFromContext(ctx),
 		TaskID:    taskID,
 		State:     string(TaskStateRunning),
-	})
+	}))
 }
 
 func (s *Server) syncFinalState(ctx context.Context, task *asynq.Task, taskID string, retried, maxRetry int, processErr error) {
@@ -298,7 +298,7 @@ func (s *Server) syncFinalState(ctx context.Context, task *asynq.Task, taskID st
 			TaskID:     taskID,
 			FinishedAt: s.now(),
 		}); err != nil {
-			s.logger.Log(ctx, loglevel.Error, MsgTaskStateSyncFail, LogFields{
+			s.logger.Log(ctx, loglevel.Error, MsgTaskStateSyncFail, withTraceFields(ctx, LogFields{
 				Component: componentServer,
 				Operation: "mark_success",
 				TaskType:  task.Type(),
@@ -306,17 +306,17 @@ func (s *Server) syncFinalState(ctx context.Context, task *asynq.Task, taskID st
 				TaskID:    taskID,
 				State:     string(TaskStateSuccess),
 				Error:     err.Error(),
-			})
+			}))
 			return
 		}
-		s.logger.Log(ctx, loglevel.Debug, MsgTaskStateSyncOK, LogFields{
+		s.logger.Log(ctx, loglevel.Debug, MsgTaskStateSyncOK, withTraceFields(ctx, LogFields{
 			Component: componentServer,
 			Operation: "mark_success",
 			TaskType:  task.Type(),
 			Queue:     queueFromContext(ctx),
 			TaskID:    taskID,
 			State:     string(TaskStateSuccess),
-		})
+		}))
 		return
 	}
 
@@ -329,7 +329,7 @@ func (s *Server) syncFinalState(ctx context.Context, task *asynq.Task, taskID st
 		LastError:  processErr.Error(),
 		FinishedAt: s.now(),
 	}); err != nil {
-		s.logger.Log(ctx, loglevel.Error, MsgTaskStateSyncFail, LogFields{
+		s.logger.Log(ctx, loglevel.Error, MsgTaskStateSyncFail, withTraceFields(ctx, LogFields{
 			Component: componentServer,
 			Operation: "mark_failed",
 			TaskType:  task.Type(),
@@ -337,17 +337,17 @@ func (s *Server) syncFinalState(ctx context.Context, task *asynq.Task, taskID st
 			TaskID:    taskID,
 			State:     string(TaskStateFailed),
 			Error:     err.Error(),
-		})
+		}))
 		return
 	}
-	s.logger.Log(ctx, loglevel.Debug, MsgTaskStateSyncOK, LogFields{
+	s.logger.Log(ctx, loglevel.Debug, MsgTaskStateSyncOK, withTraceFields(ctx, LogFields{
 		Component: componentServer,
 		Operation: "mark_failed",
 		TaskType:  task.Type(),
 		Queue:     queueFromContext(ctx),
 		TaskID:    taskID,
 		State:     string(TaskStateFailed),
-	})
+	}))
 }
 
 func isFinalFailure(err error, retried int, maxRetry int) bool {

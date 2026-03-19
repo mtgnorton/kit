@@ -404,11 +404,24 @@ _ = m.Start(context.Background())
 ### cronx — 定时任务（本地 + 分布式）
 
 ```go
+tracer := otel.Tracer("cronx")
+
 // 本地模式：每个实例独立触发
 s, _ := cronx.New(
     cronx.WithMode(cronx.ModeLocal),
     cronx.WithLogger(myLogger),
     cronx.WithMetrics(promcronx.DefaultMetrics()),
+    cronx.WithExecutionContextBuilder(func(meta cronx.JobMeta) (context.Context, func(string, error)) {
+        // 每次任务触发创建新的执行上下文（可作为 trace root）
+        ctx, span := tracer.Start(context.Background(), "cron."+meta.JobName)
+        return ctx, func(status string, err error) {
+            if err != nil {
+                span.RecordError(err)
+            }
+            span.SetAttributes(attribute.String("cron.status", status))
+            span.End()
+        }
+    }),
 )
 
 s.Register("heartbeat", "*/10 * * * * *", func(ctx context.Context) error {
@@ -427,9 +440,15 @@ dist.Register("settle", "0 */1 * * * *", settleFn,
 ```
 
 完整可运行示例见 [cronx/example/main.go](cronx/example/main.go)。
+示例中 `newTraceExecutionContextBuilder` 演示了如何把 trace/span 放进 `ctx`，并在 `SlogAdapter.Log` 里从 `ctx` 提取 `trace_id` / `span_id` 输出。
 
 说明：`WithJobStrictPeriod` 的取舍是“宁可丢，不重跑”。
 它解决重复执行问题，但在 Redis 不可用、抢锁超时、实例异常等情况下，某些周期可能被跳过，默认不会自动补偿。
+
+如果你使用 go-zero：
+- HTTP/RPC 入口链路的 `trace_id` 由 go-zero 中间件创建。
+- cron 任务没有请求入口，建议通过 `WithExecutionContextBuilder` 在触发点创建 trace root。
+- 后续只要 `ctx` 不中断，`cronx`/`gormx`/`redisx`/`asynqx` 的日志与指标都能拿到同一条链路的 trace 信息。
 
 `promasynqx.DefaultMetrics()` 默认提供：
 - `asynq_tasks_total{operation,task_type,queue,status}`

@@ -61,6 +61,8 @@ func (s *SlogAdapter) Log(ctx context.Context, level loglevel.Level, msg string,
 		"retry_count", fields.RetryCount,
 		"max_retry", fields.MaxRetry,
 		"error", fields.Error,
+		"trace_id", fields.TraceID,
+		"span_id", fields.SpanID,
 	}
 
 	switch level {

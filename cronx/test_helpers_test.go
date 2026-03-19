@@ -10,6 +10,7 @@ import (
 )
 
 type logCall struct {
+	ctx    context.Context
 	level  loglevel.Level
 	msg    string
 	fields LogFields
@@ -24,6 +25,7 @@ func (l *recordLogger) Log(ctx context.Context, level loglevel.Level, msg string
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.calls = append(l.calls, logCall{
+		ctx:    ctx,
 		level:  level,
 		msg:    msg,
 		fields: fields,
@@ -46,6 +48,7 @@ func (l *recordLogger) Last() (logCall, bool) {
 }
 
 type metricCall struct {
+	ctx      context.Context
 	mode     Mode
 	jobName  string
 	status   string
@@ -62,6 +65,7 @@ func (m *metricsRecorder) Fn(ctx context.Context, mode Mode, jobName string, sta
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.calls = append(m.calls, metricCall{
+		ctx:      ctx,
 		mode:     mode,
 		jobName:  jobName,
 		status:   status,

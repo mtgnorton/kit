@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"gitlab.fx696.com/trade/kit/loglevel"
+	oteltrace "go.opentelemetry.io/otel/trace"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 )
@@ -55,7 +56,7 @@ func (l *LoggerAdapter) LogMode(level logger.LogLevel) logger.Interface {
 func (l *LoggerAdapter) Info(ctx context.Context, msg string, data ...interface{}) {
 	if l.logLevel >= logger.Info {
 		formattedMsg := fmt.Sprintf(msg, data...)
-		l.logger.Log(ctx, loglevel.Info, formattedMsg, LogFields{})
+		l.logger.Log(ctx, loglevel.Info, formattedMsg, withTraceFields(ctx, LogFields{}))
 	}
 }
 
@@ -63,7 +64,7 @@ func (l *LoggerAdapter) Info(ctx context.Context, msg string, data ...interface{
 func (l *LoggerAdapter) Warn(ctx context.Context, msg string, data ...interface{}) {
 	if l.logLevel >= logger.Warn {
 		formattedMsg := fmt.Sprintf(msg, data...)
-		l.logger.Log(ctx, loglevel.Warn, formattedMsg, LogFields{})
+		l.logger.Log(ctx, loglevel.Warn, formattedMsg, withTraceFields(ctx, LogFields{}))
 	}
 }
 
@@ -71,7 +72,7 @@ func (l *LoggerAdapter) Warn(ctx context.Context, msg string, data ...interface{
 func (l *LoggerAdapter) Error(ctx context.Context, msg string, data ...interface{}) {
 	if l.logLevel >= logger.Error {
 		formattedMsg := fmt.Sprintf(msg, data...)
-		l.logger.Log(ctx, loglevel.Error, formattedMsg, LogFields{})
+		l.logger.Log(ctx, loglevel.Error, formattedMsg, withTraceFields(ctx, LogFields{}))
 	}
 }
 
@@ -90,6 +91,7 @@ func (l *LoggerAdapter) Trace(ctx context.Context, begin time.Time, fc func() (s
 		Duration: elapsed.Milliseconds(), // 毫秒数值，便于监控聚合
 		Rows:     rows,
 	}
+	fields = withTraceFields(ctx, fields)
 
 	// 添加 Caller (如果开启)
 	if l.enableCaller {
@@ -144,4 +146,18 @@ func WithLogLevel(level logger.LogLevel) LoggerOption {
 	return func(l *LoggerAdapter) {
 		l.logLevel = level
 	}
+}
+
+func withTraceFields(ctx context.Context, fields LogFields) LogFields {
+	if ctx == nil {
+		return fields
+	}
+	spanCtx := oteltrace.SpanContextFromContext(ctx)
+	if spanCtx.HasTraceID() {
+		fields.TraceID = spanCtx.TraceID().String()
+	}
+	if spanCtx.HasSpanID() {
+		fields.SpanID = spanCtx.SpanID().String()
+	}
+	return fields
 }

@@ -334,16 +334,31 @@ func (s *Scheduler) shutdown() {
 // executeJob 是 cron 触发时的决策链入口，在底层 cron 的 goroutine 中被调用。
 //
 // 执行流程（四步决策链）：
-//   Step 1: 本地并发检查 — atomic CAS 判断同任务是否正在执行（仅 allowConcurrent=false 时）
-//   Step 2: 分布式锁竞争 — acquireRunLock 抢执行锁（仅 ModeRedisLock 时）
-//   Step 3: 严格周期去重 — acquireStrictSlot 抢时间槽标记（仅开启 StrictPeriod 时）
-//   Step 4: 执行 handler — 带超时 context，捕获 panic，上报 metrics
+//
+//	Step 1: 本地并发检查 — atomic CAS 判断同任务是否正在执行（仅 allowConcurrent=false 时）
+//	Step 2: 分布式锁竞争 — acquireRunLock 抢执行锁（仅 ModeRedisLock 时）
+//	Step 3: 严格周期去重 — acquireStrictSlot 抢时间槽标记（仅开启 StrictPeriod 时）
+//	Step 4: 执行 handler — 带超时 context，捕获 panic，上报 metrics
 //
 // 任一步骤失败都会提前返回并上报对应 status，不会回滚前序步骤。
 // 副作用：修改 job.running（atomic）、与 Redis 交互（Lock/Unlock）、调用 logger 和 metrics。
 func (s *Scheduler) executeJob(job *jobEntry) {
-	ctx := context.Background()
 	startAt := time.Now()
+	ctx, finish := s.buildExecutionContext(job)
+
+	var (
+		finalStatus string
+		finalErr    error
+	)
+	defer func() {
+		if p := recover(); p != nil {
+			finish(StatusPanic, fmt.Errorf("cronx: panic: %v", p))
+			panic(p)
+		}
+		if finalStatus != "" {
+			finish(finalStatus, finalErr)
+		}
+	}()
 
 	// Step 1: 本地并发检查。
 	// 使用 atomic.Bool 的 CompareAndSwap 实现无锁互斥，比 sync.Mutex 更轻量。
@@ -354,6 +369,8 @@ func (s *Scheduler) executeJob(job *jobEntry) {
 			fields.Status = StatusSkippedRunning
 			s.cfg.logger.Log(ctx, loglevel.Warn, MsgJobSkippedRunning, fields)
 			callMetrics(s.cfg.metrics, ctx, s.cfg.mode, job.name, StatusSkippedRunning, time.Since(startAt), nil)
+			finalStatus = StatusSkippedRunning
+			finalErr = nil
 			return
 		}
 		defer job.running.Store(false)
@@ -384,6 +401,8 @@ func (s *Scheduler) executeJob(job *jobEntry) {
 		}
 		s.cfg.logger.Log(ctx, level, msg, fields)
 		callMetrics(s.cfg.metrics, ctx, s.cfg.mode, job.name, status, time.Since(startAt), metricsErr)
+		finalStatus = status
+		finalErr = metricsErr
 		return
 	}
 	if runLock != nil {
@@ -424,6 +443,8 @@ func (s *Scheduler) executeJob(job *jobEntry) {
 		}
 		s.cfg.logger.Log(ctx, level, msg, fields)
 		callMetrics(s.cfg.metrics, ctx, s.cfg.mode, job.name, status, time.Since(startAt), metricsErr)
+		finalStatus = status
+		finalErr = metricsErr
 		return
 	}
 
@@ -491,6 +512,32 @@ func (s *Scheduler) executeJob(job *jobEntry) {
 		s.cfg.logger.Log(runCtx, loglevel.Error, MsgJobFailed, fields)
 	}
 	callMetrics(s.cfg.metrics, runCtx, s.cfg.mode, job.name, status, duration, err)
+	finalStatus = status
+	finalErr = err
+}
+
+func (s *Scheduler) buildExecutionContext(job *jobEntry) (context.Context, func(status string, err error)) {
+	if s.cfg.execCtxBuilder == nil {
+		return context.Background(), func(string, error) {}
+	}
+
+	ctx, finish := s.cfg.execCtxBuilder(JobMeta{
+		Scheduler:  s.cfg.name,
+		Mode:       s.cfg.mode,
+		JobName:    job.name,
+		Spec:       job.spec,
+		EntryID:    int64(job.cronEntryID),
+		LockKey:    job.lockKey,
+		Concurrent: job.allowConcurrent,
+		Period:     job.strictPeriod,
+	})
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if finish == nil {
+		finish = func(string, error) {}
+	}
+	return ctx, finish
 }
 
 // === 分布式锁内部方法 ===
@@ -532,11 +579,13 @@ func (s *Scheduler) acquireRunLock(ctx context.Context, job *jobEntry) (redisloc
 // 返回 (slotInfo{}, nil) 表示未启用严格周期或非 redislock 模式。
 //
 // 实现原理：
-//   slotID = 当前纳秒时间戳 / 周期纳秒数，相同周期内的所有触发算出同一个 slotID。
-//   用 slotID 拼接一个唯一的 Redis key，通过 Lock 竞争该 key。
+//
+//	slotID = 当前纳秒时间戳 / 周期纳秒数，相同周期内的所有触发算出同一个 slotID。
+//	用 slotID 拼接一个唯一的 Redis key，通过 Lock 竞争该 key。
 //
 // [防御点] 故意不 Unlock：slot key 作为"该周期已消费"的标记，靠 TTL 自然过期。
-//   这会导致 at-most-once 语义（可能丢周期），这是有意的权衡。
+//
+//	这会导致 at-most-once 语义（可能丢周期），这是有意的权衡。
 func (s *Scheduler) acquireStrictSlot(ctx context.Context, job *jobEntry, now time.Time) (slotInfo, error) {
 	if s.cfg.mode != ModeRedisLock || job.strictPeriod <= 0 {
 		return slotInfo{}, nil

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	cryptorand "crypto/rand"
 	"fmt"
 	"log/slog"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"gitlab.fx696.com/trade/kit/lifecycle"
 	"gitlab.fx696.com/trade/kit/loglevel"
 	"gitlab.fx696.com/trade/kit/redislock"
+	oteltrace "go.opentelemetry.io/otel/trace"
 )
 
 // SlogAdapter 使用 slog 实现 cronx.ContextLogger
@@ -43,6 +45,13 @@ func (s *SlogAdapter) Log(ctx context.Context, level loglevel.Level, msg string,
 		"period_ms", fields.PeriodMs,
 		"concurrent", fields.Concurrent,
 		"error", fields.Error,
+	}
+	spanCtx := oteltrace.SpanContextFromContext(ctx)
+	if spanCtx.HasTraceID() {
+		attrs = append(attrs, "trace_id", spanCtx.TraceID().String())
+	}
+	if spanCtx.HasSpanID() {
+		attrs = append(attrs, "span_id", spanCtx.SpanID().String())
 	}
 
 	switch level {
@@ -130,6 +139,7 @@ func runLocalFullDemo() {
 	// - WithLogger: 注入结构化日志
 	// - WithMetrics: 注入 Prometheus 指标回调
 	// - WithRecoverPanics: 任务 panic 时拦截并上报，不让 goroutine 直接崩
+	// - WithExecutionContextBuilder: 为每次 cron 触发创建执行上下文（可作为 trace root）
 	scheduler, err := cronx.New(
 		cronx.WithName("local-full-cron"),
 		cronx.WithMode(cronx.ModeLocal),
@@ -137,6 +147,7 @@ func runLocalFullDemo() {
 		cronx.WithLogger(logger),
 		cronx.WithMetrics(metrics),
 		cronx.WithRecoverPanics(true),
+		cronx.WithExecutionContextBuilder(newTraceExecutionContextBuilder(logger.logger)),
 	)
 	if err != nil {
 		panic(err)
@@ -221,6 +232,7 @@ func runRedisLockFullDemo() {
 	// - WithLockAutoRefresh: 长任务自动续期，避免执行中锁过期
 	// - WithLockRefreshWithContext: 续期是否跟随任务 ctx（长任务通常 false）
 	// - WithRecoverPanics: 捕获任务 panic
+	// - WithExecutionContextBuilder: 为每次 cron 触发创建执行上下文（可作为 trace root）
 	scheduler, err := cronx.New(
 		cronx.WithName("redislock-full-cron"),
 		cronx.WithMode(cronx.ModeRedisLock),
@@ -234,6 +246,7 @@ func runRedisLockFullDemo() {
 		cronx.WithLockAutoRefresh(true),
 		cronx.WithLockRefreshWithContext(false),
 		cronx.WithRecoverPanics(true),
+		cronx.WithExecutionContextBuilder(newTraceExecutionContextBuilder(logger.logger)),
 	)
 	if err != nil {
 		panic(err)
@@ -324,4 +337,57 @@ func runWithLifecycle(s *cronx.Scheduler, duration time.Duration) {
 	if err := m.Start(ctx); err != nil {
 		panic(err)
 	}
+}
+
+// newTraceExecutionContextBuilder 演示 cronx.WithExecutionContextBuilder 的典型接法：
+// 1) 每次触发生成新的 trace/span
+// 2) 把 trace/span 写入 context，后续 logger/metrics/handler 共享同一个 ctx
+// 3) 在 finish 回调里收口状态和错误
+//
+// 在 go-zero 场景下，如果你已经有全局 otel TracerProvider，可以把这里替换成 otel.Tracer(...).Start(...)
+// 并在 finish 里 span.End()，即可和已有 tracing 基建打通。
+func newTraceExecutionContextBuilder(logger *slog.Logger) cronx.ExecutionContextBuilder {
+	return func(meta cronx.JobMeta) (context.Context, func(status string, err error)) {
+		traceID, traceOK := newTraceID()
+		spanID, spanOK := newSpanID()
+		if !traceOK || !spanOK {
+			return context.Background(), func(string, error) {}
+		}
+
+		spanCtx := oteltrace.NewSpanContext(oteltrace.SpanContextConfig{
+			TraceID:    traceID,
+			SpanID:     spanID,
+			TraceFlags: oteltrace.FlagsSampled,
+		})
+		ctx := oteltrace.ContextWithSpanContext(context.Background(), spanCtx)
+
+		return ctx, func(status string, err error) {
+			logAttrs := []any{
+				"job_name", meta.JobName,
+				"status", status,
+				"trace_id", traceID.String(),
+				"span_id", spanID.String(),
+			}
+			if err != nil {
+				logAttrs = append(logAttrs, "error", err.Error())
+			}
+			logger.InfoContext(ctx, "cron execution finished", logAttrs...)
+		}
+	}
+}
+
+func newTraceID() (oteltrace.TraceID, bool) {
+	var id oteltrace.TraceID
+	if _, err := cryptorand.Read(id[:]); err != nil {
+		return oteltrace.TraceID{}, false
+	}
+	return id, true
+}
+
+func newSpanID() (oteltrace.SpanID, bool) {
+	var id oteltrace.SpanID
+	if _, err := cryptorand.Read(id[:]); err != nil {
+		return oteltrace.SpanID{}, false
+	}
+	return id, true
 }

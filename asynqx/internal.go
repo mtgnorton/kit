@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/hibiken/asynq"
+	oteltrace "go.opentelemetry.io/otel/trace"
 )
 
 const (
@@ -100,4 +101,18 @@ func callMetrics(metrics MetricsFunc, ctx context.Context, operation, taskType, 
 		return
 	}
 	metrics(ctx, operation, taskType, normalizeQueueLabel(queue), duration, err)
+}
+
+func withTraceFields(ctx context.Context, fields LogFields) LogFields {
+	if ctx == nil {
+		return fields
+	}
+	spanCtx := oteltrace.SpanContextFromContext(ctx)
+	if spanCtx.HasTraceID() {
+		fields.TraceID = spanCtx.TraceID().String()
+	}
+	if spanCtx.HasSpanID() {
+		fields.SpanID = spanCtx.SpanID().String()
+	}
+	return fields
 }

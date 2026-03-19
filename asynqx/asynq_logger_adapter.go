@@ -41,8 +41,9 @@ func (l *asynqLoggerAdapter) Fatal(args ...interface{}) {
 }
 
 func (l *asynqLoggerAdapter) log(level loglevel.Level, args ...interface{}) {
-	l.logger.Log(context.Background(), level, fmt.Sprint(args...), LogFields{
+	ctx := context.Background()
+	l.logger.Log(ctx, level, fmt.Sprint(args...), withTraceFields(ctx, LogFields{
 		Component: l.component,
 		Operation: "internal_log",
-	})
+	}))
 }

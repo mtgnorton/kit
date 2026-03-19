@@ -328,3 +328,149 @@ func TestRunStopByContext(t *testing.T) {
 		t.Fatal("Run did not return in time")
 	}
 }
+
+func TestExecuteJobUsesExecutionContextBuilder(t *testing.T) {
+	type ctxKey struct{}
+
+	logger := &recordLogger{}
+	metrics := &metricsRecorder{}
+
+	var (
+		buildCalls     atomic.Int32
+		finishCalls    atomic.Int32
+		builderMeta    JobMeta
+		finishStatus   string
+		finishErr      error
+		handlerTraceID string
+	)
+
+	s, err := New(
+		WithLogger(logger),
+		WithMetrics(metrics.Fn),
+		WithExecutionContextBuilder(func(meta JobMeta) (context.Context, func(status string, err error)) {
+			buildCalls.Add(1)
+			builderMeta = meta
+			ctx := context.WithValue(context.Background(), ctxKey{}, "trace-cron-1")
+			return ctx, func(status string, err error) {
+				finishCalls.Add(1)
+				finishStatus = status
+				finishErr = err
+			}
+		}),
+	)
+	if err != nil {
+		t.Fatalf("New returned error: %v", err)
+	}
+
+	s.executeJob(&jobEntry{
+		name:    "trace-job",
+		spec:    "@every 1s",
+		lockKey: "cronx:lock:trace-job",
+		lockTTL: time.Second,
+		handler: func(ctx context.Context) error {
+			v, _ := ctx.Value(ctxKey{}).(string)
+			handlerTraceID = v
+			return nil
+		},
+	})
+
+	if buildCalls.Load() != 1 {
+		t.Fatalf("buildCalls = %d, want 1", buildCalls.Load())
+	}
+	if finishCalls.Load() != 1 {
+		t.Fatalf("finishCalls = %d, want 1", finishCalls.Load())
+	}
+	if finishStatus != StatusSuccess || finishErr != nil {
+		t.Fatalf("finish = (%q, %v), want (%q, nil)", finishStatus, finishErr, StatusSuccess)
+	}
+	if handlerTraceID != "trace-cron-1" {
+		t.Fatalf("handler trace id = %q, want trace-cron-1", handlerTraceID)
+	}
+	if builderMeta.JobName != "trace-job" || builderMeta.Scheduler != defaultSchedulerName || builderMeta.Mode != ModeLocal {
+		t.Fatalf("builder meta = %+v", builderMeta)
+	}
+
+	lastLog, ok := logger.Last()
+	if !ok {
+		t.Fatal("expected log call")
+	}
+	if got, _ := lastLog.ctx.Value(ctxKey{}).(string); got != "trace-cron-1" {
+		t.Fatalf("log ctx trace = %q, want trace-cron-1", got)
+	}
+
+	lastMetric, ok := metrics.Last()
+	if !ok {
+		t.Fatal("expected metric call")
+	}
+	if got, _ := lastMetric.ctx.Value(ctxKey{}).(string); got != "trace-cron-1" {
+		t.Fatalf("metric ctx trace = %q, want trace-cron-1", got)
+	}
+}
+
+func TestExecuteJobContextBuilderFinishOnSkipped(t *testing.T) {
+	var (
+		finishStatus string
+		finishErr    error
+	)
+
+	s, err := New(
+		WithExecutionContextBuilder(func(meta JobMeta) (context.Context, func(status string, err error)) {
+			return context.Background(), func(status string, err error) {
+				finishStatus = status
+				finishErr = err
+			}
+		}),
+	)
+	if err != nil {
+		t.Fatalf("New returned error: %v", err)
+	}
+
+	job := &jobEntry{
+		name:            "skip-job",
+		spec:            "@every 1s",
+		allowConcurrent: false,
+		lockKey:         "cronx:lock:skip-job",
+		lockTTL:         time.Second,
+		handler: func(ctx context.Context) error {
+			t.Fatal("handler should not be called when skipped")
+			return nil
+		},
+	}
+	job.running.Store(true)
+
+	s.executeJob(job)
+
+	if finishStatus != StatusSkippedRunning {
+		t.Fatalf("finish status = %q, want %q", finishStatus, StatusSkippedRunning)
+	}
+	if finishErr != nil {
+		t.Fatalf("finish err = %v, want nil", finishErr)
+	}
+}
+
+func TestExecuteJobContextBuilderNilFallback(t *testing.T) {
+	s, err := New(
+		WithExecutionContextBuilder(func(meta JobMeta) (context.Context, func(status string, err error)) {
+			return nil, nil
+		}),
+	)
+	if err != nil {
+		t.Fatalf("New returned error: %v", err)
+	}
+
+	var handlerCtxNil bool
+	s.executeJob(&jobEntry{
+		name:    "nil-builder-job",
+		spec:    "@every 1s",
+		lockKey: "cronx:lock:nil-builder-job",
+		lockTTL: time.Second,
+		handler: func(ctx context.Context) error {
+			handlerCtxNil = (ctx == nil)
+			return nil
+		},
+	})
+
+	if handlerCtxNil {
+		t.Fatal("handler ctx should not be nil")
+	}
+}

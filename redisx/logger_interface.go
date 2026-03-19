@@ -18,6 +18,8 @@ type LogFields struct {
 	Command  string // 执行的命令
 	Duration int64  // 执行时长 (毫秒)
 	Error    string // 错误信息 (可选，可能为空)
+	TraceID  string // Trace ID (可选，可能为空)
+	SpanID   string // Span ID (可选，可能为空)
 }
 
 // ContextLogger 是 redisx 唯一需要的日志接口

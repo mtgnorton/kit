@@ -9,6 +9,7 @@ import (
 
 	"github.com/redis/go-redis/v9"
 	"gitlab.fx696.com/trade/kit/loglevel"
+	oteltrace "go.opentelemetry.io/otel/trace"
 )
 
 // MetricsFunc 记录 Redis 命令指标。
@@ -200,6 +201,7 @@ func (r *redisHook) logCmd(ctx context.Context, duration time.Duration, cmds []r
 		Command:  formatCmds(cmds),
 		Duration: duration.Milliseconds(),
 	}
+	fields = withTraceFields(ctx, fields)
 
 	switch {
 	// redis.Nil 是正常业务情况 (Key不存在)，不作为错误记录
@@ -250,4 +252,18 @@ func formatCmds(cmds []redis.Cmder) string {
 		}
 	}
 	return sb.String()
+}
+
+func withTraceFields(ctx context.Context, fields LogFields) LogFields {
+	if ctx == nil {
+		return fields
+	}
+	spanCtx := oteltrace.SpanContextFromContext(ctx)
+	if spanCtx.HasTraceID() {
+		fields.TraceID = spanCtx.TraceID().String()
+	}
+	if spanCtx.HasSpanID() {
+		fields.SpanID = spanCtx.SpanID().String()
+	}
+	return fields
 }

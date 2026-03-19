@@ -20,6 +20,8 @@ type LogFields struct {
 	Rows     int64  // 影响行数
 	Caller   string // 调用位置 (可选，可能为空)
 	Error    string // 错误信息 (可选，可能为空)
+	TraceID  string // Trace ID (可选，可能为空)
+	SpanID   string // Span ID (可选，可能为空)
 }
 
 // ContextLogger 是 gormx 唯一需要的日志接口
