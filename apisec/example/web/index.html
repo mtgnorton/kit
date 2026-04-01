@@ -489,7 +489,7 @@
           }
         );
         state.lastSignRequest = req;
-        const data = await postJSON("/default/protected/sign", req);
+        const data = await postJSON("/default/protected/sign", req.body, req.headers);
         pushLog("ok", "default/protected/sign", "sign 请求成功", data);
       }
 
@@ -498,7 +498,7 @@
           throw new Error("没有可重放的请求，请先发送一次 sign 请求");
         }
         try {
-          await postJSON("/default/protected/sign", state.lastSignRequest);
+          await postJSON("/default/protected/sign", state.lastSignRequest.body, state.lastSignRequest.headers);
           pushLog("warn", "default/protected/sign", "重放请求未被拦截（异常）");
         } catch (err) {
           pushLog("ok", "default/protected/sign", "重放拦截生效: " + toError(err).message);
@@ -568,7 +568,17 @@
       }
 
       async function buildSignedRequest(uid, userSecret, endpoint, params) {
-        return buildRequest(uid, userSecret, endpoint, params, "sign");
+        const req = await buildRequest(uid, userSecret, endpoint, params, "sign");
+        return {
+          headers: {
+            "X-ApiSec-Uid": String(req.uid),
+            "X-ApiSec-Mode": req.mode,
+            "X-ApiSec-Nonce": req.nonce,
+            "X-ApiSec-Timestamp": String(req.timestamp),
+            "X-ApiSec-Sign": req.sign,
+          },
+          body: normalizeParams(params),
+        };
       }
 
       async function buildEncryptedRequest(uid, userSecret, endpoint, params) {
@@ -662,11 +672,11 @@
         return out;
       }
 
-      async function postJSON(path, payload) {
+      async function postJSON(path, payload, extraHeaders = {}) {
         const base = els.baseUrl.value.trim().replace(/\/+$/, "");
         const resp = await fetch(base + path, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", ...extraHeaders },
           body: JSON.stringify(payload),
         });
         let body = null;

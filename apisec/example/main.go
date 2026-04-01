@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"path/filepath"
@@ -162,7 +163,7 @@ func (s *demoServer) handleDefaultLogin(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *demoServer) handleDefaultSign(w http.ResponseWriter, r *http.Request) {
-	s.handleProtected(w, r, s.defaultSvc, "/default/protected/sign", apisec.ModeSign)
+	s.handleProtectedSign(w, r, s.defaultSvc, "/default/protected/sign")
 }
 
 func (s *demoServer) handleFullLogin(w http.ResponseWriter, r *http.Request) {
@@ -235,6 +236,55 @@ func (s *demoServer) handleProtected(
 	}
 
 	result, err := svc.VerifyAndDecode(r.Context(), &req)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, jsonResp{
+		Code: 0,
+		Msg:  "ok",
+		Data: map[string]any{
+			"uid":                  result.UID,
+			"endpoint":             result.Endpoint,
+			"params":               result.Params,
+			"used_previous_secret": result.UsedPreviousSecret,
+			"need_rotate_secret":   result.NeedRotateSecret,
+		},
+	})
+}
+
+func (s *demoServer) handleProtectedSign(
+	w http.ResponseWriter,
+	r *http.Request,
+	svc *apisec.Service,
+	expectedEndpoint string,
+) {
+	if !methodJSON(w, r, http.MethodPost) {
+		return
+	}
+
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+
+	req, err := apisec.ParseRequestFromHTTPHeaders(r, body)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if req.Endpoint != expectedEndpoint {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("endpoint mismatch: got=%s want=%s", req.Endpoint, expectedEndpoint))
+		return
+	}
+	if req.Mode != apisec.ModeSign {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("mode mismatch: got=%s want=%s", req.Mode, apisec.ModeSign))
+		return
+	}
+
+	result, err := svc.VerifyAndDecode(r.Context(), req)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return

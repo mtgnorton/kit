@@ -6,6 +6,8 @@
 - `frontend.ts`：TypeScript 闭环脚本（可选）
 - `package.json` / `tsconfig.json`：前端脚本运行配置
 
+说明：`default/protected/sign` 已采用“body 业务参数 + `X-ApiSec-*` Header 签名元数据”模式。
+
 ## 浏览器页面
 
 1. 启动后端：

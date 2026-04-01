@@ -13,6 +13,11 @@ type SecureRequest = {
   sign: string;
 };
 
+type SignedHTTPRequest = {
+  headers: Record<string, string>;
+  body: Record<string, string>;
+};
+
 type APIResp<T> = {
   code: number;
   msg: string;
@@ -43,12 +48,16 @@ async function main() {
     "/default/protected/sign",
     { action: "create_order", order_id: "SO-20260316-1", amount: "88.00" }
   );
-  const signResult = await postJSON<Record<string, unknown>>("/default/protected/sign", signReq);
+  const signResult = await postJSONWithHeaders<Record<string, unknown>>(
+    "/default/protected/sign",
+    signReq.body,
+    signReq.headers
+  );
   console.log("2) sign 模式请求成功, params=", signResult.params);
 
   let replayBlocked = false;
   try {
-    await postJSON("/default/protected/sign", signReq);
+    await postJSONWithHeaders("/default/protected/sign", signReq.body, signReq.headers);
   } catch (err) {
     replayBlocked = true;
     console.log("3) 重放拦截生效:", toError(err).message);
@@ -91,8 +100,18 @@ function buildSignedRequest(
   userSecret: string,
   endpoint: string,
   params: Record<string, string>
-): SecureRequest {
-  return buildRequest(uid, userSecret, endpoint, params, "sign");
+): SignedHTTPRequest {
+  const req = buildRequest(uid, userSecret, endpoint, params, "sign");
+  return {
+    headers: {
+      "X-ApiSec-Uid": String(req.uid),
+      "X-ApiSec-Mode": req.mode,
+      "X-ApiSec-Nonce": req.nonce,
+      "X-ApiSec-Timestamp": String(req.timestamp),
+      "X-ApiSec-Sign": req.sign,
+    },
+    body: normalizeParams(params),
+  };
 }
 
 function buildEncryptedRequest(
@@ -196,9 +215,17 @@ function queryEscape(v: string): string {
 }
 
 async function postJSON<T>(path: string, payload: unknown): Promise<T> {
+  return postJSONWithHeaders<T>(path, payload, {});
+}
+
+async function postJSONWithHeaders<T>(
+  path: string,
+  payload: unknown,
+  headers: Record<string, string>
+): Promise<T> {
   const resp = await fetch(`${BASE_URL}${path}`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...headers },
     body: JSON.stringify(payload),
   });
   const body = (await resp.json()) as APIResp<T>;
