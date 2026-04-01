@@ -33,6 +33,7 @@ import (
 	"time"
 
 	"github.com/robfig/cron/v3"
+	"gitlab.fx696.com/trade/kit/internal/callerx"
 	"gitlab.fx696.com/trade/kit/lifecycle"
 	"gitlab.fx696.com/trade/kit/loglevel"
 	"gitlab.fx696.com/trade/kit/redislock"
@@ -47,6 +48,12 @@ const (
 	defaultLockAcquireTimeout = 1 * time.Second  // 抢锁等待上限，超过即放弃本次触发
 	defaultShutdownTimeout    = 30 * time.Second // 优雅关闭最长等待
 )
+
+var cronCallerSkipPrefixes = []string{
+	"gitlab.fx696.com/trade/kit/cronx",
+	"gitlab.fx696.com/trade/kit/lifecycle",
+	"github.com/robfig/cron/v3",
+}
 
 // === 运行模式 ===
 
@@ -74,7 +81,8 @@ type Handler func(ctx context.Context) error
 type Scheduler struct {
 	cfg *Config
 
-	cron *cron.Cron // 底层时间调度引擎
+	cron   *cron.Cron // 底层时间调度引擎
+	caller string
 
 	mu      sync.RWMutex         // 保护 jobs map 的读写
 	jobs    map[string]*jobEntry // name → jobEntry 映射
@@ -108,6 +116,7 @@ func New(opts ...Option) (*Scheduler, error) {
 	return &Scheduler{
 		cfg:    cfg,
 		cron:   c,
+		caller: runtimeLoggerCaller(cfg.loggerCaller),
 		jobs:   make(map[string]*jobEntry),
 		stopCh: make(chan struct{}),
 	}, nil
@@ -179,6 +188,7 @@ func (s *Scheduler) Register(name string, spec string, handler Handler, opts ...
 		handler:         handler,
 		timeout:         jobCfg.timeout,
 		allowConcurrent: jobCfg.allowConcurrent,
+		caller:          runtimeLoggerCaller(s.cfg.loggerCaller),
 		lockKey:         normalizeJobLockKey(jobCfg.lockKey, s.cfg.lockPrefix, name),
 		lockTTL:         normalizeDuration(jobCfg.lockTTL, s.cfg.lockTTL),
 		strictPeriod:    jobCfg.strictPeriod,
@@ -211,6 +221,7 @@ func (s *Scheduler) Register(name string, spec string, handler Handler, opts ...
 		Concurrent: entry.allowConcurrent,
 		LockKey:    entry.lockKey,
 		PeriodMs:   entry.strictPeriod.Milliseconds(),
+		Caller:     entry.caller,
 	})
 	return nil
 }
@@ -241,6 +252,7 @@ func (s *Scheduler) Remove(name string) error {
 		Spec:      job.spec,
 		EntryID:   int64(job.cronEntryID),
 		LockKey:   job.lockKey,
+		Caller:    fallbackCaller(runtimeLoggerCaller(s.cfg.loggerCaller), job.caller, s.caller),
 	})
 	return nil
 }
@@ -284,6 +296,7 @@ func (s *Scheduler) Run(ctx context.Context) error {
 	s.cfg.logger.Log(ctx, loglevel.Info, MsgSchedulerStarted, LogFields{
 		Scheduler: s.cfg.name,
 		Mode:      string(s.cfg.mode),
+		Caller:    fallbackCaller(runtimeLoggerCaller(s.cfg.loggerCaller), s.caller),
 	})
 
 	// 阻塞：等待外部 ctx 取消（如 lifecycle 发送 SIGTERM）或主动调用 Shutdown
@@ -296,6 +309,7 @@ func (s *Scheduler) Run(ctx context.Context) error {
 	s.cfg.logger.Log(ctx, loglevel.Info, MsgSchedulerStopped, LogFields{
 		Scheduler: s.cfg.name,
 		Mode:      string(s.cfg.mode),
+		Caller:    fallbackCaller(runtimeLoggerCaller(s.cfg.loggerCaller), s.caller),
 	})
 	return nil
 }
@@ -662,4 +676,24 @@ func callMetrics(metrics MetricsFunc, ctx context.Context, mode Mode, jobName st
 		return
 	}
 	metrics(ctx, mode, jobName, status, duration, err)
+}
+
+func captureCaller() string {
+	return callerx.FirstOutside(0, cronCallerSkipPrefixes...)
+}
+
+func runtimeLoggerCaller(enable bool) string {
+	if !enable {
+		return ""
+	}
+	return captureCaller()
+}
+
+func fallbackCaller(callers ...string) string {
+	for _, caller := range callers {
+		if strings.TrimSpace(caller) != "" {
+			return caller
+		}
+	}
+	return ""
 }

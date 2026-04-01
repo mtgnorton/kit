@@ -203,6 +203,7 @@ func NewServiceContext() *ServiceContext {
 	renderer := apiresp.NewRenderer(
 		apiresp.WithCatalog(FullCatalog),
 		apiresp.WithUnknownError(apiresp.CodeInternal, http.StatusInternalServerError, "server error"),
+		apiresp.WithLoggerCaller(true),
 		apiresp.WithLogger(func(ctx context.Context, event apiresp.LogEvent) {
 			if event.Success || !event.System {
 				return
@@ -211,6 +212,7 @@ func NewServiceContext() *ServiceContext {
 				slog.Int("code", int(event.Code)),
 				slog.Int("http_status", event.HTTPStatus),
 				slog.String("msg", event.Msg),
+				slog.String("caller", event.Caller),
 				slog.String("error", fmt.Sprintf("%+v", event.Err)),
 			)
 		}),

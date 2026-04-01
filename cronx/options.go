@@ -19,6 +19,7 @@ type Config struct {
 	mode               Mode           // local 或 redislock
 	location           *time.Location // cron 表达式解析时区
 	logger             ContextLogger  // 结构化日志实现
+	loggerCaller       bool           // 是否计算日志 caller
 	metrics            MetricsFunc    // 指标上报回调
 	execCtxBuilder     ExecutionContextBuilder
 	mutex              redislock.Mutex // 分布式锁底层实现（仅 redislock 模式必填）
@@ -126,6 +127,13 @@ func WithLogger(logger ContextLogger) Option {
 		if logger != nil {
 			c.logger = logger
 		}
+	}
+}
+
+// WithLoggerCaller 设置日志是否附带 caller。
+func WithLoggerCaller(enable bool) Option {
+	return func(c *Config) {
+		c.loggerCaller = enable
 	}
 }
 
@@ -321,6 +329,7 @@ type jobEntry struct {
 	handler         Handler       // 业务回调
 	timeout         time.Duration // 单次超时
 	allowConcurrent bool          // 单实例内是否允许并发
+	caller          string        // 任务注册位置
 	lockKey         string        // 完整的 Redis 锁 key（已拼接前缀）
 	lockTTL         time.Duration // 执行锁 TTL
 	strictPeriod    time.Duration // 严格周期长度（0 表示未启用）
@@ -339,6 +348,7 @@ func (j *jobEntry) baseFields(cfg *Config) LogFields {
 		LockKey:    j.lockKey,
 		Concurrent: j.allowConcurrent,
 		PeriodMs:   j.strictPeriod.Milliseconds(),
+		Caller:     j.caller,
 	}
 }
 

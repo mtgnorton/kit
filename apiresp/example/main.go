@@ -78,6 +78,7 @@ func setupAPIResp(store *i18n.I18n, systemLogCount *int32) *apiresp.Renderer {
 		apiresp.WithTranslator(store.T),
 		apiresp.WithCatalog(catalog),
 		apiresp.WithUnknownError(apiresp.CodeInternal, 500, "unknown error"),
+		apiresp.WithLoggerCaller(true),
 		apiresp.WithLogger(func(ctx context.Context, event apiresp.LogEvent) {
 			if event.Success || !event.System {
 				return
@@ -88,6 +89,7 @@ func setupAPIResp(store *i18n.I18n, systemLogCount *int32) *apiresp.Renderer {
 				slog.Int("http_status", event.HTTPStatus),
 				slog.String("msg", event.Msg),
 				slog.String("error", event.Err.Error()),
+				slog.String("caller", event.Caller),
 				slog.String("stack", fmt.Sprintf("%+v", event.Err)),
 			)
 		}),

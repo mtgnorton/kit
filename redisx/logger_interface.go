@@ -20,6 +20,7 @@ type LogFields struct {
 	Error    string // 错误信息 (可选，可能为空)
 	TraceID  string // Trace ID (可选，可能为空)
 	SpanID   string // Span ID (可选，可能为空)
+	Caller   string // 业务调用位置（可选）
 }
 
 // ContextLogger 是 redisx 唯一需要的日志接口

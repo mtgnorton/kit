@@ -122,6 +122,9 @@ func TestExecuteJobSuccess(t *testing.T) {
 	if lastLog.msg != MsgJobSucceeded {
 		t.Fatalf("msg = %q, want %q", lastLog.msg, MsgJobSucceeded)
 	}
+	if lastLog.fields.Caller != "" {
+		t.Fatalf("caller = %q, want empty by default", lastLog.fields.Caller)
+	}
 }
 
 func TestExecuteJobSkippedRunning(t *testing.T) {
@@ -445,6 +448,35 @@ func TestExecuteJobContextBuilderFinishOnSkipped(t *testing.T) {
 	}
 	if finishErr != nil {
 		t.Fatalf("finish err = %v, want nil", finishErr)
+	}
+}
+
+func TestExecuteJobLoggerCallerEnabled(t *testing.T) {
+	logger := &recordLogger{}
+
+	s, err := New(
+		WithLogger(logger),
+		WithLoggerCaller(true),
+	)
+	if err != nil {
+		t.Fatalf("New returned error: %v", err)
+	}
+
+	s.executeJob(&jobEntry{
+		name:    "caller-job",
+		spec:    "@every 1s",
+		caller:  "svc/cron_test.go:1",
+		lockKey: "cronx:lock:caller-job",
+		lockTTL: time.Second,
+		handler: func(ctx context.Context) error { return nil },
+	})
+
+	lastLog, ok := logger.Last()
+	if !ok {
+		t.Fatal("expected log call")
+	}
+	if lastLog.fields.Caller != "svc/cron_test.go:1" {
+		t.Fatalf("caller = %q, want %q", lastLog.fields.Caller, "svc/cron_test.go:1")
 	}
 }
 

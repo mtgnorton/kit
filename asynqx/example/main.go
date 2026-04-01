@@ -194,9 +194,10 @@ func runFullDemo() {
 				)
 			}),
 		}),
-		asynqx.WithServerHandler(mux),     // 任务处理器（必填）
-		asynqx.WithServerLogger(adapter),  // 注入业务日志适配器
-		asynqx.WithServerMetrics(metrics), // 注入指标回调（如 Prometheus）
+		asynqx.WithServerHandler(mux),       // 任务处理器（必填）
+		asynqx.WithServerLogger(adapter),    // 注入业务日志适配器
+		asynqx.WithServerLoggerCaller(true), // 开启日志 caller（有额外性能开销）
+		asynqx.WithServerMetrics(metrics),   // 注入指标回调（如 Prometheus）
 	)
 	if err != nil {
 		panic(err)
@@ -207,6 +208,7 @@ func runFullDemo() {
 	client, err := asynqx.NewClient(
 		asynqx.WithClientRedisConnOpt(redisOpt), // Redis 连接参数（必填）
 		asynqx.WithClientLogger(adapter),        // 注入业务日志适配器
+		asynqx.WithClientLoggerCaller(true),     // 开启日志 caller（有额外性能开销）
 		asynqx.WithClientMetrics(metrics),       // 注入指标回调
 		asynqx.WithClientDefaultTaskOptions(
 			asynq.MaxRetry(8), // 默认重试次数；可被单次 Enqueue 的 MaxRetry 覆盖

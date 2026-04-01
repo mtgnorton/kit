@@ -9,14 +9,18 @@ import (
 
 // asynqLoggerAdapter 将 asynq.Logger 适配为 asynqx.ContextLogger
 type asynqLoggerAdapter struct {
-	logger    ContextLogger
-	component string
+	logger       ContextLogger
+	component    string
+	loggerCaller bool
+	caller       string
 }
 
-func newAsynqLoggerAdapter(logger ContextLogger, component string) *asynqLoggerAdapter {
+func newAsynqLoggerAdapter(logger ContextLogger, component string, loggerCaller bool) *asynqLoggerAdapter {
 	return &asynqLoggerAdapter{
-		logger:    normalizeLogger(logger),
-		component: component,
+		logger:       normalizeLogger(logger),
+		component:    component,
+		loggerCaller: loggerCaller,
+		caller:       captureCallerIfEnabled(loggerCaller),
 	}
 }
 
@@ -42,8 +46,8 @@ func (l *asynqLoggerAdapter) Fatal(args ...interface{}) {
 
 func (l *asynqLoggerAdapter) log(level loglevel.Level, args ...interface{}) {
 	ctx := context.Background()
-	l.logger.Log(ctx, level, fmt.Sprint(args...), withTraceFields(ctx, LogFields{
+	l.logger.Log(ctx, level, fmt.Sprint(args...), withRuntimeFields(ctx, LogFields{
 		Component: l.component,
 		Operation: "internal_log",
-	}))
+	}, l.caller, l.loggerCaller))
 }

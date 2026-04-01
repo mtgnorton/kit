@@ -44,6 +44,9 @@ func TestRendererResultSuccess(t *testing.T) {
 	if event.Code != 0 || event.HTTPStatus != http.StatusOK || event.Msg != "success" {
 		t.Fatalf("unexpected event: %+v", event)
 	}
+	if event.Caller != "" {
+		t.Fatalf("default logger caller should be empty, got %q", event.Caller)
+	}
 	if event.System || event.Unknown {
 		t.Fatalf("success event should not be system/unknown: %+v", event)
 	}

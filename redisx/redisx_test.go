@@ -28,6 +28,9 @@ func TestNewConfigDefaults(t *testing.T) {
 	if _, ok := cfg.logger.(NoopLogger); !ok {
 		t.Fatalf("logger default should be NoopLogger, got %T", cfg.logger)
 	}
+	if cfg.loggerCaller {
+		t.Fatal("loggerCaller default should be false")
+	}
 }
 
 func TestNewConfigWithOptions(t *testing.T) {
@@ -43,6 +46,7 @@ func TestNewConfigWithOptions(t *testing.T) {
 		WithSlowThreshold(250*time.Millisecond),
 		WithPingTimeout(5*time.Second),
 		WithLogger(logger),
+		WithLoggerCaller(true),
 		WithMetrics(metrics),
 	)
 
@@ -69,6 +73,9 @@ func TestNewConfigWithOptions(t *testing.T) {
 	}
 	if cfg.logger != logger {
 		t.Fatalf("logger mismatch")
+	}
+	if !cfg.loggerCaller {
+		t.Fatal("loggerCaller should be true")
 	}
 	if cfg.metrics == nil {
 		t.Fatalf("metrics should not be nil")
@@ -97,5 +104,12 @@ func TestNewRedisClientAddrRequired(t *testing.T) {
 	_, err := NewRedisClient()
 	if !errors.Is(err, ErrAddrRequired) {
 		t.Fatalf("expected ErrAddrRequired, got %v", err)
+	}
+}
+
+func TestWithRuntimeFieldsLoggerCallerDisabled(t *testing.T) {
+	fields := withRuntimeFields(context.Background(), LogFields{Command: "GET"}, false)
+	if fields.Caller != "" {
+		t.Fatalf("caller = %q, want empty", fields.Caller)
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
+	"gitlab.fx696.com/trade/kit/internal/callerx"
 	"gitlab.fx696.com/trade/kit/loglevel"
 	oteltrace "go.opentelemetry.io/otel/trace"
 )
@@ -22,6 +23,11 @@ const (
 	defaultPingTimeout   = 3 * time.Second
 )
 
+var redisCallerSkipPrefixes = []string{
+	"gitlab.fx696.com/trade/kit/redisx",
+	"github.com/redis/go-redis/v9",
+}
+
 var ErrAddrRequired = errors.New("redisx: addr is required")
 
 // Config 存储 Redis 客户端配置，请通过 Option 自定义。
@@ -34,6 +40,7 @@ type Config struct {
 	slowThreshold time.Duration
 	pingTimeout   time.Duration
 	logger        ContextLogger
+	loggerCaller  bool
 	metrics       MetricsFunc
 }
 
@@ -116,6 +123,14 @@ func WithLogger(logger ContextLogger) Option {
 	}
 }
 
+// WithLoggerCaller 设置是否附带日志 caller。
+// 开启后会在每次写日志时解析业务调用位置，存在额外性能开销。
+func WithLoggerCaller(enable bool) Option {
+	return func(c *Config) {
+		c.loggerCaller = enable
+	}
+}
+
 // WithMetrics 注入指标回调。
 func WithMetrics(metrics MetricsFunc) Option {
 	return func(c *Config) {
@@ -138,7 +153,7 @@ func NewRedisClient(opts ...Option) (*redis.Client, error) {
 		MaxRetries: cfg.maxRetries,
 	})
 
-	cli.AddHook(newRedisHook(cfg.slowThreshold, cfg.logger, cfg.metrics))
+	cli.AddHook(newRedisHook(cfg.slowThreshold, cfg.logger, cfg.loggerCaller, cfg.metrics))
 
 	// Ping 检测连接
 	ctx, cancel := context.WithTimeout(context.Background(), cfg.pingTimeout)
@@ -153,13 +168,15 @@ func NewRedisClient(opts ...Option) (*redis.Client, error) {
 type redisHook struct {
 	slowThreshold time.Duration
 	logger        ContextLogger
+	loggerCaller  bool
 	metrics       MetricsFunc
 }
 
-func newRedisHook(slowThreshold time.Duration, logger ContextLogger, metrics MetricsFunc) *redisHook {
+func newRedisHook(slowThreshold time.Duration, logger ContextLogger, loggerCaller bool, metrics MetricsFunc) *redisHook {
 	return &redisHook{
 		slowThreshold: slowThreshold,
 		logger:        logger,
+		loggerCaller:  loggerCaller,
 		metrics:       metrics,
 	}
 }
@@ -201,7 +218,7 @@ func (r *redisHook) logCmd(ctx context.Context, duration time.Duration, cmds []r
 		Command:  formatCmds(cmds),
 		Duration: duration.Milliseconds(),
 	}
-	fields = withTraceFields(ctx, fields)
+	fields = withRuntimeFields(ctx, fields, r.loggerCaller)
 
 	switch {
 	// redis.Nil 是正常业务情况 (Key不存在)，不作为错误记录
@@ -264,6 +281,14 @@ func withTraceFields(ctx context.Context, fields LogFields) LogFields {
 	}
 	if spanCtx.HasSpanID() {
 		fields.SpanID = spanCtx.SpanID().String()
+	}
+	return fields
+}
+
+func withRuntimeFields(ctx context.Context, fields LogFields, enableCaller bool) LogFields {
+	fields = withTraceFields(ctx, fields)
+	if enableCaller {
+		fields.Caller = callerx.FirstOutside(0, redisCallerSkipPrefixes...)
 	}
 	return fields
 }

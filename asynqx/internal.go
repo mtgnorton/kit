@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/hibiken/asynq"
+	"gitlab.fx696.com/trade/kit/internal/callerx"
 	oteltrace "go.opentelemetry.io/otel/trace"
 )
 
@@ -15,6 +16,12 @@ const (
 	componentClient   = "client"
 	componentServer   = "server"
 )
+
+var asynqCallerSkipPrefixes = []string{
+	"gitlab.fx696.com/trade/kit/asynqx",
+	"gitlab.fx696.com/trade/kit/lifecycle",
+	"github.com/hibiken/asynq",
+}
 
 func normalizeSerializer(s Serializer) Serializer {
 	if s == nil {
@@ -113,6 +120,24 @@ func withTraceFields(ctx context.Context, fields LogFields) LogFields {
 	}
 	if spanCtx.HasSpanID() {
 		fields.SpanID = spanCtx.SpanID().String()
+	}
+	return fields
+}
+
+func captureCallerIfEnabled(enable bool) string {
+	if !enable {
+		return ""
+	}
+	return callerx.FirstOutside(0, asynqCallerSkipPrefixes...)
+}
+
+func withRuntimeFields(ctx context.Context, fields LogFields, fallback string, enableCaller bool) LogFields {
+	fields = withTraceFields(ctx, fields)
+	if enableCaller {
+		fields.Caller = captureCallerIfEnabled(true)
+		if fields.Caller == "" {
+			fields.Caller = fallback
+		}
 	}
 	return fields
 }

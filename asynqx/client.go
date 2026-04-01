@@ -13,6 +13,7 @@ import (
 type ClientConfig struct {
 	redisConnOpt       asynq.RedisConnOpt
 	logger             ContextLogger
+	loggerCaller       bool
 	metrics            MetricsFunc
 	serializer         Serializer
 	taskStateStore     TaskStateStore
@@ -43,6 +44,13 @@ func WithClientRedisConnOpt(opt asynq.RedisConnOpt) ClientOption {
 func WithClientLogger(logger ContextLogger) ClientOption {
 	return func(cfg *ClientConfig) {
 		cfg.logger = logger
+	}
+}
+
+// WithClientLoggerCaller 设置客户端日志是否附带 caller。
+func WithClientLoggerCaller(enable bool) ClientOption {
+	return func(cfg *ClientConfig) {
+		cfg.loggerCaller = enable
 	}
 }
 
@@ -87,6 +95,8 @@ type Client struct {
 	serializer     Serializer
 	taskStateStore TaskStateStore
 	defaultTaskOpt []asynq.Option
+	loggerCaller   bool
+	caller         string
 	now            func() time.Time
 	taskRefFromCtx func(context.Context) (TaskRef, bool)
 }
@@ -117,6 +127,8 @@ func newClientWithEnqueuer(c clientEnqueuer, cfg *ClientConfig) (*Client, error)
 		serializer:     normalizeSerializer(cfg.serializer),
 		taskStateStore: cfg.taskStateStore,
 		defaultTaskOpt: cloneOptions(cfg.defaultTaskOptions),
+		loggerCaller:   cfg.loggerCaller,
+		caller:         captureCallerIfEnabled(cfg.loggerCaller),
 		now:            time.Now,
 		taskRefFromCtx: TaskRefFromContext,
 	}, nil
@@ -173,9 +185,9 @@ func (c *Client) EnqueueTask(ctx context.Context, task *asynq.Task, opts ...asyn
 
 	if err != nil {
 		fields.Error = err.Error()
-		c.logger.Log(ctx, loglevel.Error, MsgTaskEnqueueFailed, withTraceFields(ctx, fields))
+		c.logger.Log(ctx, loglevel.Error, MsgTaskEnqueueFailed, withRuntimeFields(ctx, fields, c.caller, c.loggerCaller))
 	} else {
-		c.logger.Log(ctx, loglevel.Debug, MsgTaskEnqueued, withTraceFields(ctx, fields))
+		c.logger.Log(ctx, loglevel.Debug, MsgTaskEnqueued, withRuntimeFields(ctx, fields, c.caller, c.loggerCaller))
 		c.syncQueuedState(ctx, task, info, fields.Queue)
 	}
 	callMetrics(c.metrics, ctx, OperationEnqueue, task.Type(), fields.Queue, duration, err)
@@ -209,7 +221,7 @@ func (c *Client) syncQueuedState(ctx context.Context, task *asynq.Task, info *as
 		QueuedAt: c.now(),
 	}
 	if err := c.taskStateStore.MarkQueued(ctx, input); err != nil {
-		c.logger.Log(ctx, loglevel.Error, MsgTaskStateSyncFail, withTraceFields(ctx, LogFields{
+		c.logger.Log(ctx, loglevel.Error, MsgTaskStateSyncFail, withRuntimeFields(ctx, LogFields{
 			Component: componentClient,
 			Operation: "mark_queued",
 			TaskType:  task.Type(),
@@ -217,16 +229,16 @@ func (c *Client) syncQueuedState(ctx context.Context, task *asynq.Task, info *as
 			TaskID:    taskID,
 			State:     string(TaskStateQueued),
 			Error:     err.Error(),
-		}))
+		}, c.caller, c.loggerCaller))
 		return
 	}
 
-	c.logger.Log(ctx, loglevel.Debug, MsgTaskStateSyncOK, withTraceFields(ctx, LogFields{
+	c.logger.Log(ctx, loglevel.Debug, MsgTaskStateSyncOK, withRuntimeFields(ctx, LogFields{
 		Component: componentClient,
 		Operation: "mark_queued",
 		TaskType:  task.Type(),
 		Queue:     normalizeQueueLabel(queue),
 		TaskID:    taskID,
 		State:     string(TaskStateQueued),
-	}))
+	}, c.caller, c.loggerCaller))
 }

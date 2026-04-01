@@ -73,6 +73,7 @@ func main() {
 	client, err := redisx.NewRedisClient(
 		redisx.WithAddr("localhost:6379"),
 		redisx.WithLogger(myLogger),
+		redisx.WithLoggerCaller(true),
 		// 一行开启内置 Prometheus 指标 (自动注册 redis_commands_total + redis_command_duration_seconds)
 		// 可选配置: promredisx.WithNamespace("myapp"), promredisx.WithBuckets(...)
 		redisx.WithMetrics(promredisx.DefaultMetrics()),

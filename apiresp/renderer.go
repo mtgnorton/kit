@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"gitlab.fx696.com/trade/kit/apperr"
+	"gitlab.fx696.com/trade/kit/internal/callerx"
 )
 
 type (
@@ -14,6 +15,7 @@ type (
 		Code       apperr.Code
 		HTTPStatus int
 		Msg        string
+		Caller     string
 		Success    bool
 		System     bool
 		Unknown    bool
@@ -36,10 +38,15 @@ const (
 	defaultSuccessMsg        = "success"
 )
 
+var apirespCallerSkipPrefixes = []string{
+	"gitlab.fx696.com/trade/kit/apiresp.",
+}
+
 // Renderer 从领域错误中渲染 API 响应。
 // 建议在每个应用边界构建一个 renderer 并重复使用。
 type Renderer struct {
 	logger            LogFunc
+	loggerCaller      bool
 	translator        TranslateFunc
 	metricsRecorder   MetricsFunc
 	catalog           ErrorCatalog
@@ -53,7 +60,6 @@ type RendererOption func(*Renderer)
 
 func NewRenderer(opts ...RendererOption) *Renderer {
 	r := &Renderer{
-		logger:            func(context.Context, LogEvent) {},
 		translator:        fallbackTranslate,
 		metricsRecorder:   func(context.Context, apperr.Code, int, error) {},
 		catalog:           nil,
@@ -76,6 +82,12 @@ func WithLogger(fn LogFunc) RendererOption {
 		if fn != nil {
 			r.logger = fn
 		}
+	}
+}
+
+func WithLoggerCaller(enable bool) RendererOption {
+	return func(r *Renderer) {
+		r.loggerCaller = enable
 	}
 }
 
@@ -124,6 +136,12 @@ func WithMetrics(fn MetricsFunc) RendererOption {
 }
 
 func (r *Renderer) log(ctx context.Context, event LogEvent) {
+	if r.logger == nil {
+		return
+	}
+	if r.loggerCaller {
+		event.Caller = callerx.FirstOutside(0, apirespCallerSkipPrefixes...)
+	}
 	r.logger(ctx, event)
 }
 

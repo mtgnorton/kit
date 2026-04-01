@@ -67,6 +67,9 @@ func TestClientEnqueueTaskSuccess(t *testing.T) {
 	if lastLog.level != loglevel.Debug || lastLog.msg != MsgTaskEnqueued {
 		t.Fatalf("last log = %+v", lastLog)
 	}
+	if lastLog.fields.Caller != "" {
+		t.Fatalf("caller = %q, want empty by default", lastLog.fields.Caller)
+	}
 
 	lastMetric, ok := metrics.Last()
 	if !ok {
@@ -204,6 +207,7 @@ func TestClientEnqueueTaskSkipQueuedSyncWhenNoTaskRef(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newClientWithEnqueuer returned error: %v", err)
 	}
+	client.caller = "svc/client_test.go:1"
 
 	_, err = client.EnqueueTask(context.Background(), asynq.NewTask("mail:send", []byte(`{"id":1}`)))
 	if err != nil {
@@ -245,5 +249,36 @@ func TestClientEnqueueTaskQueuedStateErrorShouldNotFailEnqueue(t *testing.T) {
 	}
 	if lastLog.msg != MsgTaskStateSyncFail {
 		t.Fatalf("last log = %+v, want state sync fail", lastLog)
+	}
+}
+
+func TestClientEnqueueTaskLoggerCallerEnabled(t *testing.T) {
+	stub := &stubEnqueuer{
+		info: &asynq.TaskInfo{
+			ID:    "task-caller",
+			Queue: "critical",
+		},
+	}
+	logger := &recordLogger{}
+
+	client, err := newClientWithEnqueuer(stub, newClientConfig(
+		WithClientLogger(logger),
+		WithClientLoggerCaller(true),
+	))
+	if err != nil {
+		t.Fatalf("newClientWithEnqueuer returned error: %v", err)
+	}
+
+	_, err = client.EnqueueTask(context.Background(), asynq.NewTask("mail:send", []byte(`{"id":1}`)))
+	if err != nil {
+		t.Fatalf("EnqueueTask returned error: %v", err)
+	}
+
+	lastLog, ok := logger.Last()
+	if !ok {
+		t.Fatal("expected log call")
+	}
+	if lastLog.fields.Caller != client.caller {
+		t.Fatalf("caller = %q, want %q", lastLog.fields.Caller, client.caller)
 	}
 }

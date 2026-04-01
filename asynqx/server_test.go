@@ -128,6 +128,9 @@ func TestServerWrappedHandlerError(t *testing.T) {
 	if lastLog.level != loglevel.Error || lastLog.msg != MsgTaskProcessFailed {
 		t.Fatalf("last log = %+v", lastLog)
 	}
+	if lastLog.fields.Caller != "" {
+		t.Fatalf("caller = %q, want empty by default", lastLog.fields.Caller)
+	}
 
 	cancel()
 	<-done
@@ -267,4 +270,35 @@ func TestIsFinalFailure(t *testing.T) {
 	if isFinalFailure(errors.New("x"), 1, 3) {
 		t.Fatal("middle retry should not be final failure")
 	}
+}
+
+func TestServerWrappedHandlerLoggerCallerEnabled(t *testing.T) {
+	runner := &stubServerRunner{started: make(chan struct{})}
+	logger := &recordLogger{}
+
+	server := newServerWithRunner("", runner, asynq.HandlerFunc(func(ctx context.Context, task *asynq.Task) error {
+		return errors.New("biz failed")
+	}), logger, nil, nil)
+	server.loggerCaller = true
+	server.caller = "svc/server_test.go:1"
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- server.Run(ctx)
+	}()
+	<-runner.started
+
+	_ = runner.handler.ProcessTask(context.Background(), asynq.NewTask("mail:send", []byte(`{}`)))
+
+	lastLog, ok := logger.Last()
+	if !ok {
+		t.Fatal("expected log call")
+	}
+	if lastLog.fields.Caller != server.caller {
+		t.Fatalf("caller = %q, want %q", lastLog.fields.Caller, server.caller)
+	}
+
+	cancel()
+	<-done
 }
