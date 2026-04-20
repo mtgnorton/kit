@@ -9,11 +9,11 @@ import (
 	"github.com/robfig/cron/v3"
 )
 
-type Mode string
+type LocalConcurrency string
 
 const (
-	ModeLocal     Mode = "local"
-	ModeRedisLock Mode = "redislock"
+	LocalSerial     LocalConcurrency = "serial"
+	LocalConcurrent LocalConcurrency = "concurrent"
 )
 
 type Handler func(ctx context.Context) error
@@ -26,20 +26,22 @@ type Job struct {
 }
 
 type JobOptions struct {
-	Timeout         time.Duration
-	AllowConcurrent bool
-	LockKey         string
-	LockTTL         time.Duration
-	StrictPeriod    time.Duration
-	StrictSlotTTL   time.Duration
+	Timeout               time.Duration
+	LocalConcurrency      LocalConcurrency
+	ClusterRunLockKey     string
+	ClusterRunLockTTL     time.Duration
+	ScheduledDedupWindow  time.Duration
+	ScheduledDedupLockTTL time.Duration
 
-	strictPeriodSet bool
+	scheduledDedupSet bool
 }
 
 type JobOption func(*JobOptions)
 
 func NewJobOptions(opts ...JobOption) JobOptions {
-	options := JobOptions{}
+	options := JobOptions{
+		LocalConcurrency: LocalSerial,
+	}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(&options)
@@ -56,65 +58,67 @@ func WithJobTimeout(timeout time.Duration) JobOption {
 	}
 }
 
-func WithJobAllowConcurrent(allow bool) JobOption {
+func WithJobLocalConcurrency(policy LocalConcurrency) JobOption {
 	return func(options *JobOptions) {
-		options.AllowConcurrent = allow
-	}
-}
-
-func WithJobLockKey(lockKey string) JobOption {
-	return func(options *JobOptions) {
-		options.LockKey = strings.TrimSpace(lockKey)
-	}
-}
-
-func WithJobLockTTL(ttl time.Duration) JobOption {
-	return func(options *JobOptions) {
-		if ttl > 0 {
-			options.LockTTL = ttl
+		if strings.TrimSpace(string(policy)) != "" {
+			options.LocalConcurrency = policy
 		}
 	}
 }
 
-func WithJobStrictPeriod(period time.Duration) JobOption {
+func WithJobClusterRunLockKey(lockKey string) JobOption {
 	return func(options *JobOptions) {
-		options.strictPeriodSet = true
-		options.StrictPeriod = period
+		options.ClusterRunLockKey = strings.TrimSpace(lockKey)
 	}
 }
 
-func WithJobStrictSlotTTL(ttl time.Duration) JobOption {
+func WithJobClusterRunLockTTL(ttl time.Duration) JobOption {
 	return func(options *JobOptions) {
 		if ttl > 0 {
-			options.StrictSlotTTL = ttl
+			options.ClusterRunLockTTL = ttl
+		}
+	}
+}
+
+func WithJobScheduledDedup(window time.Duration) JobOption {
+	return func(options *JobOptions) {
+		options.scheduledDedupSet = true
+		options.ScheduledDedupWindow = window
+	}
+}
+
+func WithJobScheduledDedupLockTTL(ttl time.Duration) JobOption {
+	return func(options *JobOptions) {
+		if ttl > 0 {
+			options.ScheduledDedupLockTTL = ttl
 		}
 	}
 }
 
 type JobInfo struct {
-	Name            string
-	Spec            string
-	EntryID         int64
-	Timeout         time.Duration
-	AllowConcurrent bool
-	LockKey         string
-	LockTTL         time.Duration
-	StrictPeriod    time.Duration
-	StrictSlotTTL   time.Duration
+	Name                  string
+	Spec                  string
+	EntryID               int64
+	Timeout               time.Duration
+	LocalConcurrency      LocalConcurrency
+	ClusterRunLockKey     string
+	ClusterRunLockTTL     time.Duration
+	ScheduledDedupWindow  time.Duration
+	ScheduledDedupLockTTL time.Duration
 }
 
 type jobEntry struct {
-	name            string
-	spec            string
-	handler         Handler
-	timeout         time.Duration
-	allowConcurrent bool
-	lockKey         string
-	lockTTL         time.Duration
-	strictPeriod    time.Duration
-	strictSlotTTL   time.Duration
-	cronEntryID     cron.EntryID
-	running         atomic.Bool
+	name                  string
+	spec                  string
+	handler               Handler
+	timeout               time.Duration
+	localConcurrency      LocalConcurrency
+	clusterRunLockKey     string
+	clusterRunLockTTL     time.Duration
+	scheduledDedupWindow  time.Duration
+	scheduledDedupLockTTL time.Duration
+	cronEntryID           cron.EntryID
+	running               atomic.Bool
 }
 
 func (j *jobEntry) baseFields(cfg Config) LogFields {
@@ -123,22 +127,33 @@ func (j *jobEntry) baseFields(cfg Config) LogFields {
 		Mode:       string(cfg.mode),
 		JobName:    j.name,
 		Spec:       j.spec,
-		LockKey:    j.lockKey,
-		Concurrent: j.allowConcurrent,
-		PeriodMs:   j.strictPeriod.Milliseconds(),
+		LockKey:    j.clusterRunLockKey,
+		Concurrent: j.localConcurrency == LocalConcurrent,
+		PeriodMs:   j.scheduledDedupWindow.Milliseconds(),
 	}
 }
 
 func (j *jobEntry) info() JobInfo {
 	return JobInfo{
-		Name:            j.name,
-		Spec:            j.spec,
-		EntryID:         int64(j.cronEntryID),
-		Timeout:         j.timeout,
-		AllowConcurrent: j.allowConcurrent,
-		LockKey:         j.lockKey,
-		LockTTL:         j.lockTTL,
-		StrictPeriod:    j.strictPeriod,
-		StrictSlotTTL:   j.strictSlotTTL,
+		Name:                  j.name,
+		Spec:                  j.spec,
+		EntryID:               int64(j.cronEntryID),
+		Timeout:               j.timeout,
+		LocalConcurrency:      j.localConcurrency,
+		ClusterRunLockKey:     j.clusterRunLockKey,
+		ClusterRunLockTTL:     j.clusterRunLockTTL,
+		ScheduledDedupWindow:  j.scheduledDedupWindow,
+		ScheduledDedupLockTTL: j.scheduledDedupLockTTL,
+	}
+}
+
+func normalizeLocalConcurrency(policy LocalConcurrency) LocalConcurrency {
+	switch policy {
+	case "", LocalSerial:
+		return LocalSerial
+	case LocalConcurrent:
+		return LocalConcurrent
+	default:
+		return ""
 	}
 }

@@ -13,21 +13,14 @@ import (
 )
 
 func TestNewInvalidMode(t *testing.T) {
-	_, err := New(WithMode(Mode("bad")))
-	if !errors.Is(err, ErrInvalidMode) {
-		t.Fatalf("err = %v, want ErrInvalidMode", err)
-	}
-}
-
-func TestNewRedislockModeNeedMutex(t *testing.T) {
-	_, err := New(WithMode(ModeRedisLock))
+	_, err := NewClustered(nil)
 	if !errors.Is(err, ErrMutexRequired) {
 		t.Fatalf("err = %v, want ErrMutexRequired", err)
 	}
 }
 
 func TestRegisterValidation(t *testing.T) {
-	s, err := New()
+	s, err := NewLocal()
 	if err != nil {
 		t.Fatalf("New returned error: %v", err)
 	}
@@ -45,17 +38,14 @@ func TestRegisterValidation(t *testing.T) {
 		Name:    "job-1",
 		Spec:    "@every 1s",
 		Handler: func(ctx context.Context) error { return nil },
-		Options: NewJobOptions(WithJobStrictPeriod(time.Minute)),
-	}); !errors.Is(err, ErrStrictPeriodMode) {
-		t.Fatalf("err = %v, want ErrStrictPeriodMode", err)
+		Options: NewJobOptions(WithJobScheduledDedup(time.Minute)),
+	}); !errors.Is(err, ErrScheduledDedupRequiresClustered) {
+		t.Fatalf("err = %v, want ErrScheduledDedupRequiresClustered", err)
 	}
 }
 
-func TestRegisterStrictPeriodSize(t *testing.T) {
-	s, err := New(
-		WithMode(ModeRedisLock),
-		WithMutex(&fakeMutex{}),
-	)
+func TestRegisterScheduledDedupWindowSize(t *testing.T) {
+	s, err := NewClustered(&fakeMutex{})
 	if err != nil {
 		t.Fatalf("New returned error: %v", err)
 	}
@@ -64,15 +54,32 @@ func TestRegisterStrictPeriodSize(t *testing.T) {
 		Name:    "job-1",
 		Spec:    "@every 1s",
 		Handler: func(ctx context.Context) error { return nil },
-		Options: NewJobOptions(WithJobStrictPeriod(0)),
+		Options: NewJobOptions(WithJobScheduledDedup(0)),
 	})
-	if !errors.Is(err, ErrStrictPeriodSize) {
-		t.Fatalf("err = %v, want ErrStrictPeriodSize", err)
+	if !errors.Is(err, ErrScheduledDedupWindowInvalid) {
+		t.Fatalf("err = %v, want ErrScheduledDedupWindowInvalid", err)
+	}
+}
+
+func TestRegisterInvalidLocalConcurrency(t *testing.T) {
+	s, err := NewLocal()
+	if err != nil {
+		t.Fatalf("New returned error: %v", err)
+	}
+
+	err = s.Register(Job{
+		Name:    "job-1",
+		Spec:    "@every 1s",
+		Handler: func(ctx context.Context) error { return nil },
+		Options: NewJobOptions(WithJobLocalConcurrency(LocalConcurrency("bad"))),
+	})
+	if !errors.Is(err, ErrInvalidLocalConcurrency) {
+		t.Fatalf("err = %v, want ErrInvalidLocalConcurrency", err)
 	}
 }
 
 func TestRegisterRemoveJobs(t *testing.T) {
-	s, err := New()
+	s, err := NewLocal()
 	if err != nil {
 		t.Fatalf("New returned error: %v", err)
 	}
@@ -83,7 +90,7 @@ func TestRegisterRemoveJobs(t *testing.T) {
 		Handler: func(ctx context.Context) error { return nil },
 		Options: NewJobOptions(
 			WithJobTimeout(2*time.Second),
-			WithJobLockTTL(5*time.Second),
+			WithJobClusterRunLockTTL(5*time.Second),
 		),
 	}
 	if err := s.Register(job); err != nil {
@@ -103,6 +110,9 @@ func TestRegisterRemoveJobs(t *testing.T) {
 	if jobs[0].Timeout != 2*time.Second {
 		t.Fatalf("timeout = %v, want 2s", jobs[0].Timeout)
 	}
+	if jobs[0].ClusterRunLockTTL != 5*time.Second {
+		t.Fatalf("cluster run lock ttl = %v, want 5s", jobs[0].ClusterRunLockTTL)
+	}
 
 	if err := s.Remove("job-1"); err != nil {
 		t.Fatalf("Remove returned error: %v", err)
@@ -116,7 +126,7 @@ func TestTriggerSuccess(t *testing.T) {
 	logger := &recordLogger{}
 	metrics := &metricsRecorder{}
 
-	s, err := New(WithLogger(logger), WithMetrics(metrics.Fn))
+	s, err := NewLocal(WithLogger(logger), WithMetrics(metrics.Fn))
 	if err != nil {
 		t.Fatalf("New returned error: %v", err)
 	}
@@ -152,7 +162,7 @@ func TestTriggerSuccess(t *testing.T) {
 func TestTriggerUsesParentContext(t *testing.T) {
 	type ctxKey struct{}
 
-	s, err := New()
+	s, err := NewLocal()
 	if err != nil {
 		t.Fatalf("New returned error: %v", err)
 	}
@@ -181,18 +191,18 @@ func TestTriggerUsesParentContext(t *testing.T) {
 func TestTriggerSkippedRunning(t *testing.T) {
 	metrics := &metricsRecorder{}
 
-	s, err := New(WithMetrics(metrics.Fn))
+	s, err := NewLocal(WithMetrics(metrics.Fn))
 	if err != nil {
 		t.Fatalf("New returned error: %v", err)
 	}
 
 	job := &jobEntry{
-		name:            "running-job",
-		spec:            "@every 1s",
-		handler:         func(ctx context.Context) error { return nil },
-		allowConcurrent: false,
-		lockKey:         "scheduler:lock:running-job",
-		lockTTL:         time.Second,
+		name:              "running-job",
+		spec:              "@every 1s",
+		handler:           func(ctx context.Context) error { return nil },
+		localConcurrency:  LocalSerial,
+		clusterRunLockKey: "scheduler:lock:running-job",
+		clusterRunLockTTL: time.Second,
 	}
 	job.running.Store(true)
 
@@ -213,7 +223,7 @@ func TestTriggerSkippedRunning(t *testing.T) {
 func TestTriggerTimeout(t *testing.T) {
 	metrics := &metricsRecorder{}
 
-	s, err := New(WithMetrics(metrics.Fn))
+	s, err := NewLocal(WithMetrics(metrics.Fn))
 	if err != nil {
 		t.Fatalf("New returned error: %v", err)
 	}
@@ -246,7 +256,7 @@ func TestTriggerTimeout(t *testing.T) {
 func TestTriggerPanic(t *testing.T) {
 	metrics := &metricsRecorder{}
 
-	s, err := New(WithMetrics(metrics.Fn), WithRecoverPanics(true))
+	s, err := NewLocal(WithMetrics(metrics.Fn), WithRecoverPanics(true))
 	if err != nil {
 		t.Fatalf("New returned error: %v", err)
 	}
@@ -274,7 +284,7 @@ func TestTriggerPanic(t *testing.T) {
 	}
 }
 
-func TestTriggerRedislockSkipped(t *testing.T) {
+func TestTriggerClusteredLockSkipped(t *testing.T) {
 	metrics := &metricsRecorder{}
 	mutex := &fakeMutex{
 		lockFn: func(ctx context.Context, key string, expireTime time.Duration, opts ...redislock.Option) (redislock.Lock, error) {
@@ -282,9 +292,8 @@ func TestTriggerRedislockSkipped(t *testing.T) {
 		},
 	}
 
-	s, err := New(
-		WithMode(ModeRedisLock),
-		WithMutex(mutex),
+	s, err := NewClustered(
+		mutex,
 		WithMetrics(metrics.Fn),
 	)
 	if err != nil {
@@ -312,7 +321,7 @@ func TestTriggerRedislockSkipped(t *testing.T) {
 	}
 }
 
-func TestExecuteJobStrictPeriodSlotDedup(t *testing.T) {
+func TestExecuteJobScheduledDedup(t *testing.T) {
 	metrics := &metricsRecorder{}
 
 	var (
@@ -336,9 +345,8 @@ func TestExecuteJobStrictPeriodSlotDedup(t *testing.T) {
 		},
 	}
 
-	s, err := New(
-		WithMode(ModeRedisLock),
-		WithMutex(mutex),
+	s, err := NewClustered(
+		mutex,
 		WithMetrics(metrics.Fn),
 	)
 	if err != nil {
@@ -346,11 +354,11 @@ func TestExecuteJobStrictPeriodSlotDedup(t *testing.T) {
 	}
 
 	job := &jobEntry{
-		name:         "strict-job",
-		spec:         "@every 1s",
-		lockKey:      "scheduler:lock:strict-job",
-		lockTTL:      time.Second,
-		strictPeriod: time.Hour,
+		name:                 "strict-job",
+		spec:                 "@every 1s",
+		clusterRunLockKey:    "scheduler:lock:strict-job",
+		clusterRunLockTTL:    time.Second,
+		scheduledDedupWindow: time.Hour,
 		handler: func(ctx context.Context) error {
 			execCount.Add(1)
 			return nil
@@ -374,7 +382,7 @@ func TestExecuteJobStrictPeriodSlotDedup(t *testing.T) {
 }
 
 func TestRunStopByContext(t *testing.T) {
-	s, err := New()
+	s, err := NewLocal()
 	if err != nil {
 		t.Fatalf("New returned error: %v", err)
 	}
@@ -401,7 +409,7 @@ func TestRunStopByContext(t *testing.T) {
 func TestRunPassesRootContextToScheduledJob(t *testing.T) {
 	type ctxKey struct{}
 
-	s, err := New()
+	s, err := NewLocal()
 	if err != nil {
 		t.Fatalf("New returned error: %v", err)
 	}
@@ -435,7 +443,7 @@ func TestRunPassesRootContextToScheduledJob(t *testing.T) {
 }
 
 func TestRunContextCancellationReachesJob(t *testing.T) {
-	s, err := New()
+	s, err := NewLocal()
 	if err != nil {
 		t.Fatalf("New returned error: %v", err)
 	}
@@ -493,7 +501,7 @@ func TestRunContextCancellationReachesJob(t *testing.T) {
 }
 
 func TestShutdownCancelsRunningJob(t *testing.T) {
-	s, err := New(WithShutdownTimeout(time.Second))
+	s, err := NewLocal(WithShutdownTimeout(time.Second))
 	if err != nil {
 		t.Fatalf("New returned error: %v", err)
 	}
@@ -543,7 +551,7 @@ func TestShutdownCancelsRunningJob(t *testing.T) {
 }
 
 func TestShutdownTimeoutDoesNotBlockForever(t *testing.T) {
-	s, err := New(WithShutdownTimeout(50 * time.Millisecond))
+	s, err := NewLocal(WithShutdownTimeout(50 * time.Millisecond))
 	if err != nil {
 		t.Fatalf("New returned error: %v", err)
 	}
@@ -588,7 +596,7 @@ func TestShutdownTimeoutDoesNotBlockForever(t *testing.T) {
 	}
 }
 
-func TestTriggerSkipsStrictSlotByDefault(t *testing.T) {
+func TestTriggerSkipsScheduledDedupByDefault(t *testing.T) {
 	var (
 		execCount atomic.Int32
 		slotCalls atomic.Int32
@@ -603,10 +611,7 @@ func TestTriggerSkipsStrictSlotByDefault(t *testing.T) {
 		},
 	}
 
-	s, err := New(
-		WithMode(ModeRedisLock),
-		WithMutex(mutex),
-	)
+	s, err := NewClustered(mutex)
 	if err != nil {
 		t.Fatalf("New returned error: %v", err)
 	}
@@ -617,7 +622,7 @@ func TestTriggerSkipsStrictSlotByDefault(t *testing.T) {
 			execCount.Add(1)
 			return nil
 		},
-		Options: NewJobOptions(WithJobStrictPeriod(time.Minute)),
+		Options: NewJobOptions(WithJobScheduledDedup(time.Minute)),
 	}); err != nil {
 		t.Fatalf("Register returned error: %v", err)
 	}

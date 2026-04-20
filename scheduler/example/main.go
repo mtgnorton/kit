@@ -51,7 +51,7 @@ func main() {
 		logger: slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelDebug})),
 	}
 
-	s, err := scheduler.New(
+	s, err := scheduler.NewLocal(
 		scheduler.WithName("demo-scheduler"),
 		scheduler.WithLogger(logger),
 		scheduler.WithMetrics(schedulerprom.DefaultMetrics(schedulerprom.WithNamespace("demo"))),

@@ -38,8 +38,32 @@ var (
 	_ lifecycle.Cleaner  = (*Scheduler)(nil)
 )
 
-func New(opts ...Option) (*Scheduler, error) {
-	cfg := newConfig(opts...)
+func validateConfig(cfg *Config) error {
+	switch cfg.mode {
+	case ModeLocal, ModeClustered:
+	default:
+		return ErrInvalidMode
+	}
+
+	if cfg.mode == ModeClustered && cfg.mutex == nil {
+		return ErrMutexRequired
+	}
+	if cfg.clusterRunLockTTL <= 0 {
+		cfg.clusterRunLockTTL = defaultClusterRunLockTTL
+	}
+	if cfg.clusterLockAcquireTimeout <= 0 {
+		cfg.clusterLockAcquireTimeout = defaultClusterLockAcquireDelay
+	}
+	if cfg.shutdownTimeout <= 0 {
+		cfg.shutdownTimeout = defaultShutdownTimeout
+	}
+	if strings.TrimSpace(cfg.clusterRunLockPrefix) == "" {
+		cfg.clusterRunLockPrefix = defaultClusterRunLockPrefix
+	}
+	return nil
+}
+
+func newScheduler(cfg *Config) (*Scheduler, error) {
 	if err := validateConfig(cfg); err != nil {
 		return nil, err
 	}
@@ -61,31 +85,6 @@ func New(opts ...Option) (*Scheduler, error) {
 	}, nil
 }
 
-func validateConfig(cfg *Config) error {
-	switch cfg.mode {
-	case ModeLocal, ModeRedisLock:
-	default:
-		return ErrInvalidMode
-	}
-
-	if cfg.mode == ModeRedisLock && cfg.mutex == nil {
-		return ErrMutexRequired
-	}
-	if cfg.lockTTL <= 0 {
-		cfg.lockTTL = defaultLockTTL
-	}
-	if cfg.lockAcquireTimeout <= 0 {
-		cfg.lockAcquireTimeout = defaultLockAcquireTimeout
-	}
-	if cfg.shutdownTimeout <= 0 {
-		cfg.shutdownTimeout = defaultShutdownTimeout
-	}
-	if strings.TrimSpace(cfg.lockPrefix) == "" {
-		cfg.lockPrefix = defaultLockPrefix
-	}
-	return nil
-}
-
 func (s *Scheduler) Name() string {
 	return s.cfg.name
 }
@@ -105,26 +104,30 @@ func (s *Scheduler) Register(job Job) error {
 	}
 
 	options := job.Options
-	if options.strictPeriodSet && options.StrictPeriod <= 0 {
-		return ErrStrictPeriodSize
+	localConcurrency := normalizeLocalConcurrency(options.LocalConcurrency)
+	if localConcurrency == "" {
+		return ErrInvalidLocalConcurrency
 	}
-	if options.StrictPeriod < 0 {
-		return ErrStrictPeriodSize
+	if options.scheduledDedupSet && options.ScheduledDedupWindow <= 0 {
+		return ErrScheduledDedupWindowInvalid
 	}
-	if options.StrictPeriod > 0 && s.cfg.mode != ModeRedisLock {
-		return ErrStrictPeriodMode
+	if options.ScheduledDedupWindow < 0 {
+		return ErrScheduledDedupWindowInvalid
+	}
+	if options.ScheduledDedupWindow > 0 && s.cfg.mode != ModeClustered {
+		return ErrScheduledDedupRequiresClustered
 	}
 
 	entry := &jobEntry{
-		name:            name,
-		spec:            spec,
-		handler:         job.Handler,
-		timeout:         options.Timeout,
-		allowConcurrent: options.AllowConcurrent,
-		lockKey:         normalizeJobLockKey(options.LockKey, s.cfg.lockPrefix, name),
-		lockTTL:         normalizeDuration(options.LockTTL, s.cfg.lockTTL),
-		strictPeriod:    options.StrictPeriod,
-		strictSlotTTL:   normalizeStrictSlotTTL(options.StrictSlotTTL, options.StrictPeriod),
+		name:                  name,
+		spec:                  spec,
+		handler:               job.Handler,
+		timeout:               options.Timeout,
+		localConcurrency:      localConcurrency,
+		clusterRunLockKey:     normalizeClusterRunLockKey(options.ClusterRunLockKey, s.cfg.clusterRunLockPrefix, name),
+		clusterRunLockTTL:     normalizeDuration(options.ClusterRunLockTTL, s.cfg.clusterRunLockTTL),
+		scheduledDedupWindow:  options.ScheduledDedupWindow,
+		scheduledDedupLockTTL: normalizeScheduledDedupTTL(options.ScheduledDedupLockTTL, options.ScheduledDedupWindow),
 	}
 
 	s.mu.Lock()

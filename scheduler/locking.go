@@ -15,31 +15,31 @@ type slotInfo struct {
 }
 
 func (s *Scheduler) acquireRunLock(ctx context.Context, job *jobEntry) (redislock.Lock, error) {
-	if s.cfg.mode != ModeRedisLock {
+	if s.cfg.mode != ModeClustered {
 		return nil, nil
 	}
 
-	lockCtx, cancel := context.WithTimeout(ctx, s.cfg.lockAcquireTimeout)
+	lockCtx, cancel := context.WithTimeout(ctx, s.cfg.clusterLockAcquireTimeout)
 	defer cancel()
 
 	return s.cfg.mutex.Lock(
 		lockCtx,
-		job.lockKey,
-		job.lockTTL,
+		job.clusterRunLockKey,
+		job.clusterRunLockTTL,
 		redislock.WithRetryDelayFunc(nil),
 	)
 }
 
-func (s *Scheduler) acquireStrictSlot(ctx context.Context, job *jobEntry, now time.Time) (slotInfo, error) {
-	if s.cfg.mode != ModeRedisLock || job.strictPeriod <= 0 {
+func (s *Scheduler) acquireScheduledDedupSlot(ctx context.Context, job *jobEntry, now time.Time) (slotInfo, error) {
+	if s.cfg.mode != ModeClustered || job.scheduledDedupWindow <= 0 {
 		return slotInfo{}, nil
 	}
 
-	slotID := now.UnixNano() / job.strictPeriod.Nanoseconds()
-	slotKey := fmt.Sprintf("%s:slot:%d", job.lockKey, slotID)
-	slotTTL := normalizeStrictSlotTTL(job.strictSlotTTL, job.strictPeriod)
+	slotID := now.UnixNano() / job.scheduledDedupWindow.Nanoseconds()
+	slotKey := fmt.Sprintf("%s:slot:%d", job.clusterRunLockKey, slotID)
+	slotTTL := normalizeScheduledDedupTTL(job.scheduledDedupLockTTL, job.scheduledDedupWindow)
 
-	lockCtx, cancel := context.WithTimeout(ctx, s.cfg.lockAcquireTimeout)
+	lockCtx, cancel := context.WithTimeout(ctx, s.cfg.clusterLockAcquireTimeout)
 	defer cancel()
 
 	_, err := s.cfg.mutex.Lock(
@@ -62,7 +62,7 @@ func normalizeDuration(value time.Duration, fallback time.Duration) time.Duratio
 	return fallback
 }
 
-func normalizeJobLockKey(lockKey string, prefix string, name string) string {
+func normalizeClusterRunLockKey(lockKey string, prefix string, name string) string {
 	lockKey = strings.TrimSpace(lockKey)
 	if lockKey != "" {
 		return lockKey
@@ -70,14 +70,14 @@ func normalizeJobLockKey(lockKey string, prefix string, name string) string {
 	return prefix + name
 }
 
-func normalizeStrictSlotTTL(value time.Duration, period time.Duration) time.Duration {
-	if period <= 0 {
+func normalizeScheduledDedupTTL(value time.Duration, window time.Duration) time.Duration {
+	if window <= 0 {
 		return 0
 	}
 	if value > 0 {
 		return value
 	}
-	ttl := 2 * period
+	ttl := 2 * window
 	if ttl < 3*time.Second {
 		ttl = 3 * time.Second
 	}

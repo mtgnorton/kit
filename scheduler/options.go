@@ -9,41 +9,48 @@ import (
 )
 
 const (
-	defaultSchedulerName      = "scheduler"
-	defaultLockPrefix         = "scheduler:lock:"
-	defaultLockTTL            = 30 * time.Second
-	defaultLockAcquireTimeout = 1 * time.Second
-	defaultShutdownTimeout    = 30 * time.Second
+	defaultSchedulerName           = "scheduler"
+	defaultClusterRunLockPrefix    = "scheduler:lock:"
+	defaultClusterRunLockTTL       = 30 * time.Second
+	defaultClusterLockAcquireDelay = 1 * time.Second
+	defaultShutdownTimeout         = 30 * time.Second
+)
+
+type Mode string
+
+const (
+	ModeLocal     Mode = "local"
+	ModeClustered Mode = "clustered"
 )
 
 type Config struct {
-	name               string
-	mode               Mode
-	location           *time.Location
-	logger             ContextLogger
-	metrics            MetricsFunc
-	mutex              redislock.Mutex
-	lockPrefix         string
-	lockTTL            time.Duration
-	lockAcquireTimeout time.Duration
-	parser             cron.Parser
-	recoverPanics      bool
-	shutdownTimeout    time.Duration
+	name                      string
+	mode                      Mode
+	location                  *time.Location
+	logger                    ContextLogger
+	metrics                   MetricsFunc
+	mutex                     redislock.Mutex
+	clusterRunLockPrefix      string
+	clusterRunLockTTL         time.Duration
+	clusterLockAcquireTimeout time.Duration
+	parser                    cron.Parser
+	recoverPanics             bool
+	shutdownTimeout           time.Duration
 }
 
 type Option func(*Config)
 
 func newConfig(opts ...Option) *Config {
 	cfg := &Config{
-		name:               defaultSchedulerName,
-		mode:               ModeLocal,
-		location:           time.Local,
-		logger:             NoopLogger{},
-		lockPrefix:         defaultLockPrefix,
-		lockTTL:            defaultLockTTL,
-		lockAcquireTimeout: defaultLockAcquireTimeout,
-		shutdownTimeout:    defaultShutdownTimeout,
-		recoverPanics:      true,
+		name:                      defaultSchedulerName,
+		mode:                      ModeLocal,
+		location:                  time.Local,
+		logger:                    NoopLogger{},
+		clusterRunLockPrefix:      defaultClusterRunLockPrefix,
+		clusterRunLockTTL:         defaultClusterRunLockTTL,
+		clusterLockAcquireTimeout: defaultClusterLockAcquireDelay,
+		shutdownTimeout:           defaultShutdownTimeout,
+		recoverPanics:             true,
 		parser: cron.NewParser(
 			cron.SecondOptional |
 				cron.Minute |
@@ -62,18 +69,25 @@ func newConfig(opts ...Option) *Config {
 	return cfg
 }
 
+func NewLocal(opts ...Option) (*Scheduler, error) {
+	cfg := newConfig(opts...)
+	cfg.mode = ModeLocal
+	return newScheduler(cfg)
+}
+
+func NewClustered(mutex redislock.Mutex, opts ...Option) (*Scheduler, error) {
+	cfg := newConfig(opts...)
+	cfg.mode = ModeClustered
+	cfg.mutex = mutex
+	return newScheduler(cfg)
+}
+
 func WithName(name string) Option {
 	return func(cfg *Config) {
 		name = strings.TrimSpace(name)
 		if name != "" {
 			cfg.name = name
 		}
-	}
-}
-
-func WithMode(mode Mode) Option {
-	return func(cfg *Config) {
-		cfg.mode = mode
 	}
 }
 
@@ -85,33 +99,27 @@ func WithLocation(loc *time.Location) Option {
 	}
 }
 
-func WithMutex(mutex redislock.Mutex) Option {
-	return func(cfg *Config) {
-		cfg.mutex = mutex
-	}
-}
-
-func WithLockPrefix(prefix string) Option {
+func WithClusterRunLockPrefix(prefix string) Option {
 	return func(cfg *Config) {
 		prefix = strings.TrimSpace(prefix)
 		if prefix != "" {
-			cfg.lockPrefix = prefix
+			cfg.clusterRunLockPrefix = prefix
 		}
 	}
 }
 
-func WithLockTTL(ttl time.Duration) Option {
+func WithClusterRunLockTTL(ttl time.Duration) Option {
 	return func(cfg *Config) {
 		if ttl > 0 {
-			cfg.lockTTL = ttl
+			cfg.clusterRunLockTTL = ttl
 		}
 	}
 }
 
-func WithLockAcquireTimeout(timeout time.Duration) Option {
+func WithClusterLockAcquireTimeout(timeout time.Duration) Option {
 	return func(cfg *Config) {
 		if timeout > 0 {
-			cfg.lockAcquireTimeout = timeout
+			cfg.clusterLockAcquireTimeout = timeout
 		}
 	}
 }

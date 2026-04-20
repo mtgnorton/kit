@@ -31,7 +31,7 @@ func (s *Scheduler) executeJob(job *jobEntry) {
 	_ = s.runJob(s.scheduleContext(), job, true)
 }
 
-func (s *Scheduler) runJob(parent context.Context, job *jobEntry, applyStrictSlot bool) (err error) {
+func (s *Scheduler) runJob(parent context.Context, job *jobEntry, applyScheduledDedup bool) (err error) {
 	if job == nil {
 		return ErrJobNotFound
 	}
@@ -43,7 +43,7 @@ func (s *Scheduler) runJob(parent context.Context, job *jobEntry, applyStrictSlo
 	s.wg.Add(1)
 	defer s.wg.Done()
 
-	if !job.allowConcurrent {
+	if job.localConcurrency != LocalConcurrent {
 		if !job.running.CompareAndSwap(false, true) {
 			duration := time.Since(startAt)
 			fields := job.baseFields(s.cfg)
@@ -74,8 +74,8 @@ func (s *Scheduler) runJob(parent context.Context, job *jobEntry, applyStrictSlo
 	}
 
 	slot := slotInfo{}
-	if applyStrictSlot {
-		slot, lockErr = s.acquireStrictSlot(ctx, job, startAt)
+	if applyScheduledDedup {
+		slot, lockErr = s.acquireScheduledDedupSlot(ctx, job, startAt)
 		if lockErr != nil {
 			return s.handleLockFailure(ctx, startAt, job, slot, lockErr, true)
 		}

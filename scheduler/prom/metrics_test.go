@@ -16,8 +16,8 @@ func TestDefaultMetrics(t *testing.T) {
 	metrics := DefaultMetrics(WithRegistry(registry))
 
 	metrics(context.Background(), scheduler.ModeLocal, "order-sync", scheduler.StatusSuccess, 120*time.Millisecond, nil)
-	metrics(context.Background(), scheduler.ModeRedisLock, "order-sync", scheduler.StatusError, 50*time.Millisecond, errors.New("boom"))
-	metrics(context.Background(), scheduler.ModeRedisLock, "order-sync", scheduler.StatusTimeout, 80*time.Millisecond, context.DeadlineExceeded)
+	metrics(context.Background(), scheduler.ModeClustered, "order-sync", scheduler.StatusError, 50*time.Millisecond, errors.New("boom"))
+	metrics(context.Background(), scheduler.ModeClustered, "order-sync", scheduler.StatusTimeout, 80*time.Millisecond, context.DeadlineExceeded)
 
 	assertCounter(t, registry, "scheduler_job_runs_total", map[string]string{
 		"mode":   string(scheduler.ModeLocal),
@@ -25,22 +25,22 @@ func TestDefaultMetrics(t *testing.T) {
 		"status": scheduler.StatusSuccess,
 	}, 1)
 	assertCounter(t, registry, "scheduler_job_runs_total", map[string]string{
-		"mode":   string(scheduler.ModeRedisLock),
+		"mode":   string(scheduler.ModeClustered),
 		"job":    "order-sync",
 		"status": scheduler.StatusError,
 	}, 1)
 	assertCounter(t, registry, "scheduler_job_errors_total", map[string]string{
-		"mode":       string(scheduler.ModeRedisLock),
+		"mode":       string(scheduler.ModeClustered),
 		"job":        "order-sync",
 		"error_kind": "unknown",
 	}, 1)
 	assertCounter(t, registry, "scheduler_job_errors_total", map[string]string{
-		"mode":       string(scheduler.ModeRedisLock),
+		"mode":       string(scheduler.ModeClustered),
 		"job":        "order-sync",
 		"error_kind": "timeout",
 	}, 1)
 	assertHistogramCount(t, registry, "scheduler_job_duration_seconds", map[string]string{
-		"mode":   string(scheduler.ModeRedisLock),
+		"mode":   string(scheduler.ModeClustered),
 		"job":    "order-sync",
 		"status": scheduler.StatusTimeout,
 	}, 1)

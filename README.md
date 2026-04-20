@@ -402,8 +402,7 @@ _ = m.Start(context.Background())
 ### scheduler — 轻量定时调度（本地 + 分布式）
 
 ```go
-s, _ := scheduler.New(
-    scheduler.WithMode(scheduler.ModeLocal),
+s, _ := scheduler.NewLocal(
     scheduler.WithLogger(myLogger),
     scheduler.WithMetrics(prom.DefaultMetrics()),
 )
@@ -416,16 +415,15 @@ s.Register(scheduler.Job{
 
 // 分布式模式：触发前先抢 redis 锁，抢到才执行
 mutex := redislock.New(redisClient)
-dist, _ := scheduler.New(
-    scheduler.WithMode(scheduler.ModeRedisLock),
-    scheduler.WithMutex(mutex),
+dist, _ := scheduler.NewClustered(
+    mutex,
 )
 dist.Register(scheduler.Job{
     Name:    "settle",
     Spec:    "0 */1 * * * *",
     Handler: settleFn,
     Options: scheduler.NewJobOptions(
-        scheduler.WithJobStrictPeriod(time.Minute), // 每个分钟槽最多触发一次（at-most-once）
+        scheduler.WithJobScheduledDedup(time.Minute), // 每个分钟槽最多触发一次（at-most-once）
     ),
 })
 
@@ -434,7 +432,7 @@ _ = dist.Trigger(context.Background(), "settle")
 
 完整可运行示例见 [scheduler/example/main.go](scheduler/example/main.go)。
 
-说明：`WithJobStrictPeriod` 的取舍是“宁可丢，不重跑”。
+说明：`WithJobScheduledDedup` 的取舍是“宁可丢，不重跑”。
 它解决重复执行问题，但在 Redis 不可用、抢锁超时、实例异常等情况下，某些周期可能被跳过，默认不会自动补偿。
 
 手动触发会沿用调用方传入的 `ctx`，调度触发会沿用 `Run(ctx)` 的根上下文；`Shutdown` 会停止新的调度并向在途任务发送取消信号。
