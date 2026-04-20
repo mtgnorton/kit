@@ -2,12 +2,12 @@ package asynqx
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"testing"
 
 	"github.com/hibiken/asynq"
 	"gitlab.fx696.com/trade/kit/loglevel"
+	oteltrace "go.opentelemetry.io/otel/trace"
 )
 
 type stubEnqueuer struct {
@@ -152,7 +152,7 @@ func TestClientEnqueueSerializesPayload(t *testing.T) {
 		t.Fatal("enqueue task should not be nil")
 	}
 	var got testPayload
-	if err := json.Unmarshal(stub.task.Payload(), &got); err != nil {
+	if err := UnmarshalTaskPayloadJSON(stub.task, &got); err != nil {
 		t.Fatalf("payload unmarshal error: %v", err)
 	}
 	if got.UserID != 42 || got.Email != "b@example.com" {
@@ -160,16 +160,67 @@ func TestClientEnqueueSerializesPayload(t *testing.T) {
 	}
 }
 
-func TestClientEnqueueTaskSyncQueuedState(t *testing.T) {
+func TestClientEnqueueTaskWrapsTraceAndTaskRefIntoEnvelope(t *testing.T) {
+	stub := &stubEnqueuer{
+		info: &asynq.TaskInfo{
+			ID:    "task-envelope",
+			Queue: "critical",
+		},
+	}
+	testTracer := installAsynqxTestTelemetry(t)
+	ctx, span := testTracer.Start(context.Background(), "http.request")
+	defer span.End()
+	ctx = WithTaskRef(ctx, TaskRef{BizID: "biz-envelope"})
+
+	client, err := newClientWithEnqueuer(stub, newClientConfig())
+	if err != nil {
+		t.Fatalf("newClientWithEnqueuer returned error: %v", err)
+	}
+
+	if _, err := client.EnqueueTask(ctx, asynq.NewTask("mail:send", []byte(`{"id":1}`))); err != nil {
+		t.Fatalf("EnqueueTask returned error: %v", err)
+	}
+
+	if stub.task == nil {
+		t.Fatal("enqueue task should not be nil")
+	}
+
+	body, meta, enveloped, err := unwrapTaskPayload(stub.task.Payload())
+	if err != nil {
+		t.Fatalf("unwrapTaskPayload returned error: %v", err)
+	}
+	if !enveloped {
+		t.Fatal("expected payload to be enveloped")
+	}
+	if string(body) != `{"id":1}` {
+		t.Fatalf("body = %s, want original payload", string(body))
+	}
+	if meta.TaskRef == nil || meta.TaskRef.BizID != "biz-envelope" {
+		t.Fatalf("task ref = %+v, want biz-envelope", meta.TaskRef)
+	}
+	if len(meta.Propagation) == 0 {
+		t.Fatal("expected propagation metadata to be present")
+	}
+
+	restoredCtx := restoreEnvelopeContext(context.Background(), meta)
+	if restoredTraceID := oteltrace.SpanContextFromContext(restoredCtx).TraceID().String(); restoredTraceID != span.SpanContext().TraceID().String() {
+		t.Fatalf("restored trace id = %s, want %s", restoredTraceID, span.SpanContext().TraceID().String())
+	}
+	if ref, ok := TaskRefFromContext(restoredCtx); !ok || ref.BizID != "biz-envelope" {
+		t.Fatalf("restored task ref = %+v, %v", ref, ok)
+	}
+}
+
+func TestClientEnqueueTaskEmitEnqueuedHook(t *testing.T) {
 	stub := &stubEnqueuer{
 		info: &asynq.TaskInfo{
 			ID:    "task-100",
 			Queue: "critical",
 		},
 	}
-	store := &taskStateStoreRecorder{}
+	hook := &taskLifecycleHookRecorder{}
 	client, err := newClientWithEnqueuer(stub, newClientConfig(
-		WithClientTaskStateStore(store),
+		WithClientLifecycleHooks(hook),
 	))
 	if err != nil {
 		t.Fatalf("newClientWithEnqueuer returned error: %v", err)
@@ -181,28 +232,28 @@ func TestClientEnqueueTaskSyncQueuedState(t *testing.T) {
 		t.Fatalf("EnqueueTask returned error: %v", err)
 	}
 
-	if store.QueuedCount() != 1 {
-		t.Fatalf("queued count = %d, want 1", store.QueuedCount())
+	if hook.EnqueuedCount() != 1 {
+		t.Fatalf("enqueued count = %d, want 1", hook.EnqueuedCount())
 	}
-	last, ok := store.LastQueued()
+	last, ok := hook.LastEnqueued()
 	if !ok {
-		t.Fatal("expect queued call")
+		t.Fatal("expect enqueued hook call")
 	}
-	if last.Ref.BizID != "biz-100" || last.TaskID != "task-100" || last.TaskType != "mail:send" || last.Queue != "critical" {
-		t.Fatalf("last queued = %+v", last)
+	if last.TaskRef == nil || last.TaskRef.BizID != "biz-100" || last.TaskID != "task-100" || last.TaskType != "mail:send" || last.Queue != "critical" {
+		t.Fatalf("last enqueued = %+v", last)
 	}
 }
 
-func TestClientEnqueueTaskSkipQueuedSyncWhenNoTaskRef(t *testing.T) {
+func TestClientEnqueueTaskEmitEnqueuedHookWithoutTaskRef(t *testing.T) {
 	stub := &stubEnqueuer{
 		info: &asynq.TaskInfo{
 			ID:    "task-100",
 			Queue: "critical",
 		},
 	}
-	store := &taskStateStoreRecorder{}
+	hook := &taskLifecycleHookRecorder{}
 	client, err := newClientWithEnqueuer(stub, newClientConfig(
-		WithClientTaskStateStore(store),
+		WithClientLifecycleHooks(hook),
 	))
 	if err != nil {
 		t.Fatalf("newClientWithEnqueuer returned error: %v", err)
@@ -213,24 +264,31 @@ func TestClientEnqueueTaskSkipQueuedSyncWhenNoTaskRef(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EnqueueTask returned error: %v", err)
 	}
-	if store.QueuedCount() != 0 {
-		t.Fatalf("queued count = %d, want 0", store.QueuedCount())
+	if hook.EnqueuedCount() != 1 {
+		t.Fatalf("enqueued count = %d, want 1", hook.EnqueuedCount())
+	}
+	last, ok := hook.LastEnqueued()
+	if !ok {
+		t.Fatal("expect enqueued hook call")
+	}
+	if last.TaskRef != nil {
+		t.Fatalf("task ref = %+v, want nil", last.TaskRef)
 	}
 }
 
-func TestClientEnqueueTaskQueuedStateErrorShouldNotFailEnqueue(t *testing.T) {
+func TestClientEnqueueTaskHookErrorShouldNotFailEnqueue(t *testing.T) {
 	stub := &stubEnqueuer{
 		info: &asynq.TaskInfo{
 			ID:    "task-200",
 			Queue: "critical",
 		},
 	}
-	store := &taskStateStoreRecorder{}
-	store.queuedErr.Store(errors.New("db down"))
+	hook := &taskLifecycleHookRecorder{}
+	hook.enqueuedErr.Store(errors.New("db down"))
 	logger := &recordLogger{}
 
 	client, err := newClientWithEnqueuer(stub, newClientConfig(
-		WithClientTaskStateStore(store),
+		WithClientLifecycleHooks(hook),
 		WithClientLogger(logger),
 	))
 	if err != nil {
@@ -247,8 +305,8 @@ func TestClientEnqueueTaskQueuedStateErrorShouldNotFailEnqueue(t *testing.T) {
 	if !ok {
 		t.Fatal("expected log call")
 	}
-	if lastLog.msg != MsgTaskStateSyncFail {
-		t.Fatalf("last log = %+v, want state sync fail", lastLog)
+	if lastLog.msg != MsgTaskLifecycleHookFail {
+		t.Fatalf("last log = %+v, want lifecycle hook fail", lastLog)
 	}
 }
 

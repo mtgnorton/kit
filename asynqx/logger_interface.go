@@ -8,15 +8,15 @@ import (
 
 // 日志消息常量
 const (
-	MsgTaskEnqueued      = "asynq task enqueued"
-	MsgTaskEnqueueFailed = "asynq task enqueue failed"
-	MsgTaskProcessed     = "asynq task processed"
-	MsgTaskProcessFailed = "asynq task process failed"
-	MsgTaskStateSyncOK   = "asynq task state synced"
-	MsgTaskStateSyncFail = "asynq task state sync failed"
-	MsgServerStarted     = "asynq server started"
-	MsgServerStartFailed = "asynq server start failed"
-	MsgServerStopped     = "asynq server stopped"
+	MsgTaskEnqueued          = "asynq task enqueued"
+	MsgTaskEnqueueFailed     = "asynq task enqueue failed"
+	MsgTaskProcessed         = "asynq task processed"
+	MsgTaskProcessFailed     = "asynq task process failed"
+	MsgTaskLifecycleHookOK   = "asynq task lifecycle hook completed"
+	MsgTaskLifecycleHookFail = "asynq task lifecycle hook failed"
+	MsgServerStarted         = "asynq server started"
+	MsgServerStartFailed     = "asynq server start failed"
+	MsgServerStopped         = "asynq server stopped"
 )
 
 // LogFields 结构化日志字段

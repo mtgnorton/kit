@@ -7,6 +7,10 @@ import (
 	"time"
 
 	"gitlab.fx696.com/trade/kit/loglevel"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/propagation"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	oteltrace "go.opentelemetry.io/otel/trace"
 )
 
 type logCall struct {
@@ -81,53 +85,61 @@ func (m *metricsRecorder) Last() (metricCall, bool) {
 	return m.calls[len(m.calls)-1], true
 }
 
-type taskStateStoreRecorder struct {
+type taskLifecycleHookRecorder struct {
 	mu sync.Mutex
 
-	queuedCalls  []MarkQueuedInput
-	runningCalls []MarkRunningInput
-	successCalls []MarkSuccessInput
-	failedCalls  []MarkFailedInput
+	enqueuedCalls  []TaskEnqueuedEvent
+	startedCalls   []TaskStartedEvent
+	succeededCalls []TaskSucceededEvent
+	failedCalls    []TaskFailedEvent
+	enqueuedCtxs   []context.Context
+	startedCtxs    []context.Context
+	succeededCtxs  []context.Context
+	failedCtxs     []context.Context
 
-	queuedErr  atomic.Value
-	runningErr atomic.Value
-	successErr atomic.Value
-	failedErr  atomic.Value
+	enqueuedErr  atomic.Value
+	startedErr   atomic.Value
+	succeededErr atomic.Value
+	failedErr    atomic.Value
 }
 
-func (s *taskStateStoreRecorder) MarkQueued(ctx context.Context, in MarkQueuedInput) error {
+func (s *taskLifecycleHookRecorder) OnEnqueued(ctx context.Context, in TaskEnqueuedEvent) error {
 	s.mu.Lock()
-	s.queuedCalls = append(s.queuedCalls, in)
+	s.enqueuedCalls = append(s.enqueuedCalls, in)
+	s.enqueuedCtxs = append(s.enqueuedCtxs, ctx)
 	s.mu.Unlock()
-	if v := s.queuedErr.Load(); v != nil {
+	if v := s.enqueuedErr.Load(); v != nil {
 		return v.(error)
 	}
 	return nil
 }
 
-func (s *taskStateStoreRecorder) MarkRunning(ctx context.Context, in MarkRunningInput) error {
+func (s *taskLifecycleHookRecorder) OnStarted(ctx context.Context, in TaskStartedEvent) error {
 	s.mu.Lock()
-	s.runningCalls = append(s.runningCalls, in)
+	s.startedCalls = append(s.startedCalls, in)
+	s.startedCtxs = append(s.startedCtxs, ctx)
 	s.mu.Unlock()
-	if v := s.runningErr.Load(); v != nil {
+	if v := s.startedErr.Load(); v != nil {
 		return v.(error)
 	}
 	return nil
 }
 
-func (s *taskStateStoreRecorder) MarkSuccess(ctx context.Context, in MarkSuccessInput) error {
+func (s *taskLifecycleHookRecorder) OnSucceeded(ctx context.Context, in TaskSucceededEvent) error {
 	s.mu.Lock()
-	s.successCalls = append(s.successCalls, in)
+	s.succeededCalls = append(s.succeededCalls, in)
+	s.succeededCtxs = append(s.succeededCtxs, ctx)
 	s.mu.Unlock()
-	if v := s.successErr.Load(); v != nil {
+	if v := s.succeededErr.Load(); v != nil {
 		return v.(error)
 	}
 	return nil
 }
 
-func (s *taskStateStoreRecorder) MarkFailed(ctx context.Context, in MarkFailedInput) error {
+func (s *taskLifecycleHookRecorder) OnFailed(ctx context.Context, in TaskFailedEvent) error {
 	s.mu.Lock()
 	s.failedCalls = append(s.failedCalls, in)
+	s.failedCtxs = append(s.failedCtxs, ctx)
 	s.mu.Unlock()
 	if v := s.failedErr.Load(); v != nil {
 		return v.(error)
@@ -135,35 +147,87 @@ func (s *taskStateStoreRecorder) MarkFailed(ctx context.Context, in MarkFailedIn
 	return nil
 }
 
-func (s *taskStateStoreRecorder) QueuedCount() int {
+func (s *taskLifecycleHookRecorder) EnqueuedCount() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return len(s.queuedCalls)
+	return len(s.enqueuedCalls)
 }
 
-func (s *taskStateStoreRecorder) RunningCount() int {
+func (s *taskLifecycleHookRecorder) StartedCount() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return len(s.runningCalls)
+	return len(s.startedCalls)
 }
 
-func (s *taskStateStoreRecorder) SuccessCount() int {
+func (s *taskLifecycleHookRecorder) SucceededCount() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return len(s.successCalls)
+	return len(s.succeededCalls)
 }
 
-func (s *taskStateStoreRecorder) FailedCount() int {
+func (s *taskLifecycleHookRecorder) FailedCount() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return len(s.failedCalls)
 }
 
-func (s *taskStateStoreRecorder) LastQueued() (MarkQueuedInput, bool) {
+func (s *taskLifecycleHookRecorder) LastEnqueued() (TaskEnqueuedEvent, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.queuedCalls) == 0 {
-		return MarkQueuedInput{}, false
+	if len(s.enqueuedCalls) == 0 {
+		return TaskEnqueuedEvent{}, false
 	}
-	return s.queuedCalls[len(s.queuedCalls)-1], true
+	return s.enqueuedCalls[len(s.enqueuedCalls)-1], true
+}
+
+func (s *taskLifecycleHookRecorder) LastEnqueuedContext() (context.Context, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.enqueuedCtxs) == 0 {
+		return nil, false
+	}
+	return s.enqueuedCtxs[len(s.enqueuedCtxs)-1], true
+}
+
+func (s *taskLifecycleHookRecorder) LastStartedContext() (context.Context, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.startedCtxs) == 0 {
+		return nil, false
+	}
+	return s.startedCtxs[len(s.startedCtxs)-1], true
+}
+
+func (s *taskLifecycleHookRecorder) LastSucceededContext() (context.Context, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.succeededCtxs) == 0 {
+		return nil, false
+	}
+	return s.succeededCtxs[len(s.succeededCtxs)-1], true
+}
+
+func installAsynqxTestTelemetry(t interface {
+	Helper()
+	Cleanup(func())
+}) oteltrace.Tracer {
+	t.Helper()
+
+	oldProvider := otel.GetTracerProvider()
+	oldPropagator := otel.GetTextMapPropagator()
+
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSampler(sdktrace.AlwaysSample()))
+	otel.SetTracerProvider(provider)
+	otel.SetTextMapPropagator(propagation.NewCompositeTextMapPropagator(
+		propagation.TraceContext{},
+		propagation.Baggage{},
+	))
+
+	t.Cleanup(func() {
+		_ = provider.Shutdown(context.Background())
+		otel.SetTracerProvider(oldProvider)
+		otel.SetTextMapPropagator(oldPropagator)
+	})
+
+	return provider.Tracer("asynqx-test")
 }

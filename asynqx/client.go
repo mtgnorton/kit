@@ -2,11 +2,16 @@ package asynqx
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
 	"github.com/hibiken/asynq"
 	"gitlab.fx696.com/trade/kit/loglevel"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // ClientConfig 存储生产者配置，请通过 ClientOption 自定义。
@@ -16,7 +21,7 @@ type ClientConfig struct {
 	loggerCaller       bool
 	metrics            MetricsFunc
 	serializer         Serializer
-	taskStateStore     TaskStateStore
+	taskLifecycleHooks []TaskLifecycleHook
 	defaultTaskOptions []asynq.Option
 }
 
@@ -68,10 +73,10 @@ func WithClientSerializer(serializer Serializer) ClientOption {
 	}
 }
 
-// WithClientTaskStateStore 设置任务状态持久化实现（可选）。
-func WithClientTaskStateStore(store TaskStateStore) ClientOption {
+// WithClientLifecycleHooks 设置客户端生命周期 hook（可选）。
+func WithClientLifecycleHooks(hooks ...TaskLifecycleHook) ClientOption {
 	return func(cfg *ClientConfig) {
-		cfg.taskStateStore = store
+		cfg.taskLifecycleHooks = normalizeTaskLifecycleHooks(hooks)
 	}
 }
 
@@ -89,16 +94,17 @@ type clientEnqueuer interface {
 
 // Client 封装 asynq.Client，提供统一日志、指标与序列化能力
 type Client struct {
-	client         clientEnqueuer
-	logger         ContextLogger
-	metrics        MetricsFunc
-	serializer     Serializer
-	taskStateStore TaskStateStore
-	defaultTaskOpt []asynq.Option
-	loggerCaller   bool
-	caller         string
-	now            func() time.Time
-	taskRefFromCtx func(context.Context) (TaskRef, bool)
+	client             clientEnqueuer
+	logger             ContextLogger
+	metrics            MetricsFunc
+	serializer         Serializer
+	taskLifecycleHooks []TaskLifecycleHook
+	defaultTaskOpt     []asynq.Option
+	loggerCaller       bool
+	caller             string
+	now                func() time.Time
+	taskRefFromCtx     func(context.Context) (TaskRef, bool)
+	tracer             trace.Tracer
 }
 
 // NewClient 创建生产者
@@ -121,16 +127,17 @@ func newClientWithEnqueuer(c clientEnqueuer, cfg *ClientConfig) (*Client, error)
 	}
 
 	return &Client{
-		client:         c,
-		logger:         normalizeLogger(cfg.logger),
-		metrics:        cfg.metrics,
-		serializer:     normalizeSerializer(cfg.serializer),
-		taskStateStore: cfg.taskStateStore,
-		defaultTaskOpt: cloneOptions(cfg.defaultTaskOptions),
-		loggerCaller:   cfg.loggerCaller,
-		caller:         captureCallerIfEnabled(cfg.loggerCaller),
-		now:            time.Now,
-		taskRefFromCtx: TaskRefFromContext,
+		client:             c,
+		logger:             normalizeLogger(cfg.logger),
+		metrics:            cfg.metrics,
+		serializer:         normalizeSerializer(cfg.serializer),
+		taskLifecycleHooks: normalizeTaskLifecycleHooks(cfg.taskLifecycleHooks),
+		defaultTaskOpt:     cloneOptions(cfg.defaultTaskOptions),
+		loggerCaller:       cfg.loggerCaller,
+		caller:             captureCallerIfEnabled(cfg.loggerCaller),
+		now:                time.Now,
+		taskRefFromCtx:     TaskRefFromContext,
+		tracer:             otel.Tracer("gitlab.fx696.com/trade/kit/asynqx"),
 	}, nil
 }
 
@@ -165,6 +172,25 @@ func (c *Client) EnqueueTask(ctx context.Context, task *asynq.Task, opts ...asyn
 
 	mergedOpts := mergeOptions(c.defaultTaskOpt, opts)
 	queue := queueFromOptions(mergedOpts)
+	ctx, span := c.tracer.Start(
+		ctx,
+		"asynqx.enqueue",
+		trace.WithSpanKind(trace.SpanKindProducer),
+		trace.WithAttributes(
+			attribute.String("messaging.system", "asynq"),
+			attribute.String("messaging.destination", queue),
+			attribute.String("messaging.operation", "publish"),
+			attribute.String("messaging.message.type", task.Type()),
+		),
+	)
+	defer span.End()
+
+	task, err := c.ensureEnvelopeTask(ctx, task)
+	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+		return nil, err
+	}
 
 	startAt := time.Now()
 	info, err := c.client.Enqueue(task, mergedOpts...)
@@ -185,10 +211,16 @@ func (c *Client) EnqueueTask(ctx context.Context, task *asynq.Task, opts ...asyn
 
 	if err != nil {
 		fields.Error = err.Error()
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
 		c.logger.Log(ctx, loglevel.Error, MsgTaskEnqueueFailed, withRuntimeFields(ctx, fields, c.caller, c.loggerCaller))
 	} else {
+		if info != nil {
+			span.SetAttributes(attribute.String("messaging.message.id", info.ID))
+		}
+		span.SetStatus(codes.Ok, "")
 		c.logger.Log(ctx, loglevel.Debug, MsgTaskEnqueued, withRuntimeFields(ctx, fields, c.caller, c.loggerCaller))
-		c.syncQueuedState(ctx, task, info, fields.Queue)
+		c.emitEnqueuedHooks(ctx, task, info, fields.Queue)
 	}
 	callMetrics(c.metrics, ctx, OperationEnqueue, task.Type(), fields.Queue, duration, err)
 	return info, err
@@ -199,46 +231,54 @@ func (c *Client) DecodePayload(task *asynq.Task, dst any) error {
 	return UnmarshalTaskPayload(task, dst, c.serializer)
 }
 
-func (c *Client) syncQueuedState(ctx context.Context, task *asynq.Task, info *asynq.TaskInfo, queue string) {
-	if c.taskStateStore == nil || task == nil || info == nil {
-		return
-	}
-	taskID := strings.TrimSpace(info.ID)
-	if taskID == "" {
-		return
+func (c *Client) ensureEnvelopeTask(ctx context.Context, task *asynq.Task) (*asynq.Task, error) {
+	if task == nil {
+		return nil, ErrNilTask
 	}
 
-	ref, ok := c.taskRefFromCtx(ctx)
-	if !ok {
-		return
+	if _, _, enveloped, err := unwrapTaskPayload(task.Payload()); err != nil {
+		return nil, err
+	} else if enveloped {
+		return task, nil
 	}
 
-	input := MarkQueuedInput{
-		Ref:      ref,
-		TaskID:   taskID,
-		TaskType: task.Type(),
-		Queue:    normalizeQueueLabel(queue),
-		QueuedAt: c.now(),
+	raw, err := wrapTaskPayload(ctx, task.Payload())
+	if err != nil {
+		return nil, fmt.Errorf("wrap task %q payload: %w", task.Type(), err)
 	}
-	if err := c.taskStateStore.MarkQueued(ctx, input); err != nil {
-		c.logger.Log(ctx, loglevel.Error, MsgTaskStateSyncFail, withRuntimeFields(ctx, LogFields{
-			Component: componentClient,
-			Operation: "mark_queued",
-			TaskType:  task.Type(),
-			Queue:     normalizeQueueLabel(queue),
-			TaskID:    taskID,
-			State:     string(TaskStateQueued),
-			Error:     err.Error(),
-		}, c.caller, c.loggerCaller))
+	return asynq.NewTask(task.Type(), raw), nil
+}
+
+func (c *Client) emitEnqueuedHooks(ctx context.Context, task *asynq.Task, info *asynq.TaskInfo, queue string) {
+	if len(c.taskLifecycleHooks) == 0 || task == nil {
 		return
 	}
-
-	c.logger.Log(ctx, loglevel.Debug, MsgTaskStateSyncOK, withRuntimeFields(ctx, LogFields{
+	event := TaskEnqueuedEvent{
+		TaskType:   task.Type(),
+		Queue:      normalizeQueueLabel(queue),
+		EnqueuedAt: c.now(),
+		TaskRef:    taskRefPointerFromContext(ctx, c.taskRefFromCtx),
+	}
+	if info != nil {
+		event.TaskID = strings.TrimSpace(info.ID)
+	}
+	fields := LogFields{
 		Component: componentClient,
-		Operation: "mark_queued",
-		TaskType:  task.Type(),
-		Queue:     normalizeQueueLabel(queue),
-		TaskID:    taskID,
-		State:     string(TaskStateQueued),
-	}, c.caller, c.loggerCaller))
+		Operation: "hook_enqueued",
+		TaskType:  event.TaskType,
+		Queue:     event.Queue,
+		TaskID:    event.TaskID,
+		State:     string(TaskLifecycleEnqueued),
+	}
+	for _, hook := range c.taskLifecycleHooks {
+		err := hook.OnEnqueued(ctx, event)
+		logTaskLifecycleHookResult(ctx, c.logger, c.caller, c.loggerCaller, LogFields{
+			Component: componentClient,
+			Operation: fields.Operation,
+			TaskType:  fields.TaskType,
+			Queue:     fields.Queue,
+			TaskID:    fields.TaskID,
+			State:     fields.State,
+		}, hook, err)
+	}
 }

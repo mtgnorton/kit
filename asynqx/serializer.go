@@ -48,7 +48,11 @@ func UnmarshalTaskPayload(task *asynq.Task, dst any, serializer Serializer) erro
 		return ErrNilTask
 	}
 	s := normalizeSerializer(serializer)
-	if err := s.Unmarshal(task.Payload(), dst); err != nil {
+	body, _, _, err := unwrapTaskPayload(task.Payload())
+	if err != nil {
+		return err
+	}
+	if err := s.Unmarshal(body, dst); err != nil {
 		return fmt.Errorf("asynqx: unmarshal payload for task %q failed: %w", task.Type(), err)
 	}
 	return nil

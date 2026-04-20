@@ -152,9 +152,10 @@ func runFullDemo() {
 	adapter := NewSlogAdapter()
 	redisOpt := asynq.RedisClientOpt{Addr: "127.0.0.1:6379"}
 	metrics := promasynqx.DefaultMetrics(promasynqx.WithNamespace("demo"))
+	lifecycleHook := newDemoLifecycleHook(adapter.logger)
 
 	// 1) Worker（全量配置）：
-	// - 覆盖命名、连接、并发、队列权重、重试策略、失败判定、错误处理、日志和指标
+	// - 覆盖命名、连接、并发、队列权重、重试策略、失败判定、错误处理、日志、指标和 lifecycle hook
 	mux := buildServeMux(adapter.logger)
 	worker, err := asynqx.NewServer(
 		asynqx.WithServerName("order-worker"),   // Worker 名称（用于 lifecycle/日志定位）
@@ -194,22 +195,24 @@ func runFullDemo() {
 				)
 			}),
 		}),
-		asynqx.WithServerHandler(mux),       // 任务处理器（必填）
-		asynqx.WithServerLogger(adapter),    // 注入业务日志适配器
-		asynqx.WithServerLoggerCaller(true), // 开启日志 caller（有额外性能开销）
-		asynqx.WithServerMetrics(metrics),   // 注入指标回调（如 Prometheus）
+		asynqx.WithServerHandler(mux),                  // 任务处理器（必填）
+		asynqx.WithServerLogger(adapter),               // 注入业务日志适配器
+		asynqx.WithServerLoggerCaller(true),            // 开启日志 caller（有额外性能开销）
+		asynqx.WithServerMetrics(metrics),              // 注入指标回调（如 Prometheus）
+		asynqx.WithServerLifecycleHooks(lifecycleHook), // 监听任务生命周期
 	)
 	if err != nil {
 		panic(err)
 	}
 
 	// 2) Producer（全量配置）：
-	// - 覆盖默认重试、日志、指标以及任务级别选项
+	// - 覆盖默认重试、日志、指标、lifecycle hook 以及任务级别选项
 	client, err := asynqx.NewClient(
-		asynqx.WithClientRedisConnOpt(redisOpt), // Redis 连接参数（必填）
-		asynqx.WithClientLogger(adapter),        // 注入业务日志适配器
-		asynqx.WithClientLoggerCaller(true),     // 开启日志 caller（有额外性能开销）
-		asynqx.WithClientMetrics(metrics),       // 注入指标回调
+		asynqx.WithClientRedisConnOpt(redisOpt),        // Redis 连接参数（必填）
+		asynqx.WithClientLogger(adapter),               // 注入业务日志适配器
+		asynqx.WithClientLoggerCaller(true),            // 开启日志 caller（有额外性能开销）
+		asynqx.WithClientMetrics(metrics),              // 注入指标回调
+		asynqx.WithClientLifecycleHooks(lifecycleHook), // 监听任务成功入队
 		asynqx.WithClientDefaultTaskOptions(
 			asynq.MaxRetry(8), // 默认重试次数；可被单次 Enqueue 的 MaxRetry 覆盖
 		),
@@ -302,10 +305,67 @@ func buildServeMux(logger *slog.Logger) *asynq.ServeMux {
 	return mux
 }
 
+func newDemoLifecycleHook(logger *slog.Logger) asynqx.TaskLifecycleHook {
+	return asynqx.TaskLifecycleHookFuncs{
+		OnEnqueuedFunc: func(ctx context.Context, event asynqx.TaskEnqueuedEvent) error {
+			logger.InfoContext(ctx, "hook: task enqueued",
+				"task_type", event.TaskType,
+				"task_id", event.TaskID,
+				"queue", event.Queue,
+				"biz_id", taskRefBizID(event.TaskRef),
+				"enqueued_at", event.EnqueuedAt.Format(time.RFC3339),
+			)
+			return nil
+		},
+		OnStartedFunc: func(ctx context.Context, event asynqx.TaskStartedEvent) error {
+			logger.InfoContext(ctx, "hook: task started",
+				"task_type", event.TaskType,
+				"task_id", event.TaskID,
+				"queue", event.Queue,
+				"biz_id", taskRefBizID(event.TaskRef),
+				"started_at", event.StartedAt.Format(time.RFC3339),
+			)
+			return nil
+		},
+		OnSucceededFunc: func(ctx context.Context, event asynqx.TaskSucceededEvent) error {
+			logger.InfoContext(ctx, "hook: task succeeded",
+				"task_type", event.TaskType,
+				"task_id", event.TaskID,
+				"queue", event.Queue,
+				"biz_id", taskRefBizID(event.TaskRef),
+				"retry_count", event.RetryCount,
+				"max_retry", event.MaxRetry,
+				"finished_at", event.FinishedAt.Format(time.RFC3339),
+			)
+			return nil
+		},
+		OnFailedFunc: func(ctx context.Context, event asynqx.TaskFailedEvent) error {
+			logger.ErrorContext(ctx, "hook: task failed",
+				"task_type", event.TaskType,
+				"task_id", event.TaskID,
+				"queue", event.Queue,
+				"biz_id", taskRefBizID(event.TaskRef),
+				"retry_count", event.RetryCount,
+				"max_retry", event.MaxRetry,
+				"finished_at", event.FinishedAt.Format(time.RFC3339),
+				"error", event.Err,
+			)
+			return nil
+		},
+	}
+}
+
+func taskRefBizID(ref *asynqx.TaskRef) string {
+	if ref == nil {
+		return ""
+	}
+	return ref.BizID
+}
+
 func enqueueDemoTasks(ctx context.Context, client *asynqx.Client, logger *slog.Logger) error {
 	// 立即投递：演示任务级别配置
 	_, err := client.Enqueue(
-		ctx,
+		asynqx.WithTaskRef(ctx, asynqx.TaskRef{BizID: "order-1001:create"}),
 		taskOrderCreate,
 		createOrderPayload{
 			OrderID:        1001,
@@ -327,7 +387,7 @@ func enqueueDemoTasks(ctx context.Context, client *asynqx.Client, logger *slog.L
 
 	// 延迟投递：30 秒后发送提醒
 	if _, err := client.Enqueue(
-		ctx,
+		asynqx.WithTaskRef(ctx, asynqx.TaskRef{BizID: "order-1001:reminder"}),
 		taskOrderReminder,
 		reminderPayload{
 			OrderID: 1001,
@@ -342,7 +402,7 @@ func enqueueDemoTasks(ctx context.Context, client *asynqx.Client, logger *slog.L
 
 	// 定点投递：2 分钟后做一次低优先级同步
 	if _, err := client.Enqueue(
-		ctx,
+		asynqx.WithTaskRef(ctx, asynqx.TaskRef{BizID: "order-1001:sync"}),
 		taskOrderSync,
 		syncPayload{Source: "manual"},
 		asynq.Queue("low"), // 低优先级队列

@@ -1,4 +1,4 @@
-package cronx
+package scheduler
 
 import (
 	"context"
@@ -30,12 +30,6 @@ func (l *recordLogger) Log(ctx context.Context, level loglevel.Level, msg string
 		msg:    msg,
 		fields: fields,
 	})
-}
-
-func (l *recordLogger) Count() int {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return len(l.calls)
 }
 
 func (l *recordLogger) Last() (logCall, bool) {
@@ -72,12 +66,6 @@ func (m *metricsRecorder) Fn(ctx context.Context, mode Mode, jobName string, sta
 		duration: duration,
 		err:      err,
 	})
-}
-
-func (m *metricsRecorder) Count() int {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return len(m.calls)
 }
 
 func (m *metricsRecorder) Last() (metricCall, bool) {

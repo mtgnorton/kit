@@ -17,7 +17,7 @@
 | `asynqx` | Asynq 异步任务封装，内置 lifecycle/日志/指标/序列化能力 |
 | `redislock` | 基于 Redis 的分布式锁，支持自动续期、自旋等待 |
 | `idempotency` | 接口幂等组件，支持 processing/completed 状态流转与结果回放 |
-| `cronx` | 定时任务封装，支持本地模式与基于 redislock 的分布式互斥执行，内置日志与 Prometheus 指标 |
+| `scheduler` | 轻量定时调度器，支持本地模式与基于 redislock 的分布式单次触发，内置日志与 Prometheus 指标 |
 | `i18n` | 国际化支持，基于 JSON 文件的多语言翻译 |
 | `convx` | 类型转换工具，支持安全地将任意类型转换为目标类型 |
 | `retry` | 函数重试机制，支持指数退避、随机抖动等策略 |
@@ -76,7 +76,7 @@ import (
     "gitlab.fx696.com/trade/kit/asynqx"
     "gitlab.fx696.com/trade/kit/redislock"
     "gitlab.fx696.com/trade/kit/idempotency"
-    "gitlab.fx696.com/trade/kit/cronx"
+    "gitlab.fx696.com/trade/kit/scheduler"
     "gitlab.fx696.com/trade/kit/i18n"
     "gitlab.fx696.com/trade/kit/convx"
     "gitlab.fx696.com/trade/kit/retry"
@@ -390,65 +390,54 @@ m.Register(worker)
 _ = m.Start(context.Background())
 ```
 
-状态持久化状态机语义：
-- `CREATED`（调用方事务内写入）
-- `QUEUED`（成功入队）
-- `RUNNING`（进入消费生命周期，含重试等待）
-- `SUCCESS | FAILED`（最终态，`FAILED` 表示最终失败）
+可选能力：
+- `WithTaskRef`：把业务任务标识透传到 worker
+- `WithClientLifecycleHooks / WithServerLifecycleHooks`：监听 `ENQUEUED / STARTED / SUCCEEDED / FAILED`
+- hook 只做旁路通知，返回错误只记日志，不影响主流程
 
 详细文档见：
 - [asynqx/README.md](asynqx/README.md)
 - [asynqx/example/main.go](asynqx/example/main.go)
-- [asynqx/gormasynqx/example/main.go](asynqx/gormasynqx/example/main.go)
 
-### cronx — 定时任务（本地 + 分布式）
+### scheduler — 轻量定时调度（本地 + 分布式）
 
 ```go
-tracer := otel.Tracer("cronx")
-
-// 本地模式：每个实例独立触发
-s, _ := cronx.New(
-    cronx.WithMode(cronx.ModeLocal),
-    cronx.WithLogger(myLogger),
-    cronx.WithMetrics(promcronx.DefaultMetrics()),
-    cronx.WithExecutionContextBuilder(func(meta cronx.JobMeta) (context.Context, func(string, error)) {
-        // 每次任务触发创建新的执行上下文（可作为 trace root）
-        ctx, span := tracer.Start(context.Background(), "cron."+meta.JobName)
-        return ctx, func(status string, err error) {
-            if err != nil {
-                span.RecordError(err)
-            }
-            span.SetAttributes(attribute.String("cron.status", status))
-            span.End()
-        }
-    }),
+s, _ := scheduler.New(
+    scheduler.WithMode(scheduler.ModeLocal),
+    scheduler.WithLogger(myLogger),
+    scheduler.WithMetrics(prom.DefaultMetrics()),
 )
 
-s.Register("heartbeat", "*/10 * * * * *", func(ctx context.Context) error {
-    return nil
+s.Register(scheduler.Job{
+    Name: "heartbeat",
+    Spec: "*/10 * * * * *",
+    Handler: func(ctx context.Context) error { return nil },
 })
 
 // 分布式模式：触发前先抢 redis 锁，抢到才执行
 mutex := redislock.New(redisClient)
-dist, _ := cronx.New(
-    cronx.WithMode(cronx.ModeRedisLock),
-    cronx.WithMutex(mutex),
+dist, _ := scheduler.New(
+    scheduler.WithMode(scheduler.ModeRedisLock),
+    scheduler.WithMutex(mutex),
 )
-dist.Register("settle", "0 */1 * * * *", settleFn,
-    cronx.WithJobStrictPeriod(time.Minute), // 每个分钟槽最多执行一次（at-most-once）
-)
+dist.Register(scheduler.Job{
+    Name:    "settle",
+    Spec:    "0 */1 * * * *",
+    Handler: settleFn,
+    Options: scheduler.NewJobOptions(
+        scheduler.WithJobStrictPeriod(time.Minute), // 每个分钟槽最多触发一次（at-most-once）
+    ),
+})
+
+_ = dist.Trigger(context.Background(), "settle")
 ```
 
-完整可运行示例见 [cronx/example/main.go](cronx/example/main.go)。
-示例中 `newTraceExecutionContextBuilder` 演示了如何把 trace/span 放进 `ctx`，并在 `SlogAdapter.Log` 里从 `ctx` 提取 `trace_id` / `span_id` 输出。
+完整可运行示例见 [scheduler/example/main.go](scheduler/example/main.go)。
 
 说明：`WithJobStrictPeriod` 的取舍是“宁可丢，不重跑”。
 它解决重复执行问题，但在 Redis 不可用、抢锁超时、实例异常等情况下，某些周期可能被跳过，默认不会自动补偿。
 
-如果你使用 go-zero：
-- HTTP/RPC 入口链路的 `trace_id` 由 go-zero 中间件创建。
-- cron 任务没有请求入口，建议通过 `WithExecutionContextBuilder` 在触发点创建 trace root。
-- 后续只要 `ctx` 不中断，`cronx`/`gormx`/`redisx`/`asynqx` 的日志与指标都能拿到同一条链路的 trace 信息。
+手动触发会沿用调用方传入的 `ctx`，调度触发会沿用 `Run(ctx)` 的根上下文；`Shutdown` 会停止新的调度并向在途任务发送取消信号。
 
 `promasynqx.DefaultMetrics()` 默认提供：
 - `asynq_tasks_total{operation,task_type,queue,status}`

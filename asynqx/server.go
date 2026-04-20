@@ -3,6 +3,7 @@ package asynqx
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -10,18 +11,22 @@ import (
 	"github.com/hibiken/asynq"
 	"gitlab.fx696.com/trade/kit/lifecycle"
 	"gitlab.fx696.com/trade/kit/loglevel"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // ServerConfig 存储 asynq worker 配置，请通过 ServerOption 自定义。
 type ServerConfig struct {
-	name           string
-	redisConnOpt   asynq.RedisConnOpt
-	config         asynq.Config
-	handler        asynq.Handler
-	logger         ContextLogger
-	loggerCaller   bool
-	metrics        MetricsFunc
-	taskStateStore TaskStateStore
+	name               string
+	redisConnOpt       asynq.RedisConnOpt
+	config             asynq.Config
+	handler            asynq.Handler
+	logger             ContextLogger
+	loggerCaller       bool
+	metrics            MetricsFunc
+	taskLifecycleHooks []TaskLifecycleHook
 }
 
 // ServerOption 配置一个 asynqx.Server 实例。
@@ -88,10 +93,10 @@ func WithServerMetrics(metrics MetricsFunc) ServerOption {
 	}
 }
 
-// WithServerTaskStateStore 设置任务状态持久化实现（可选）。
-func WithServerTaskStateStore(store TaskStateStore) ServerOption {
+// WithServerLifecycleHooks 设置服务端生命周期 hook（可选）。
+func WithServerLifecycleHooks(hooks ...TaskLifecycleHook) ServerOption {
 	return func(cfg *ServerConfig) {
-		cfg.taskStateStore = store
+		cfg.taskLifecycleHooks = normalizeTaskLifecycleHooks(hooks)
 	}
 }
 
@@ -102,14 +107,14 @@ type serverRunner interface {
 
 // Server 封装 asynq.Server，满足 lifecycle.Runnable/Cleaner
 type Server struct {
-	name           string
-	server         serverRunner
-	logger         ContextLogger
-	metrics        MetricsFunc
-	handler        asynq.Handler
-	taskStateStore TaskStateStore
-	loggerCaller   bool
-	caller         string
+	name               string
+	server             serverRunner
+	logger             ContextLogger
+	metrics            MetricsFunc
+	handler            asynq.Handler
+	taskLifecycleHooks []TaskLifecycleHook
+	loggerCaller       bool
+	caller             string
 
 	shutdownOnce sync.Once
 	stopCh       chan struct{}
@@ -117,6 +122,7 @@ type Server struct {
 	now              func() time.Time
 	taskIDFromCtx    func(context.Context) string
 	retryMetaFromCtx func(context.Context) (int, int)
+	tracer           trace.Tracer
 }
 
 var (
@@ -141,27 +147,28 @@ func NewServer(opts ...ServerOption) (*Server, error) {
 	}
 
 	runner := asynq.NewServer(cfg.redisConnOpt, serverCfg)
-	server := newServerWithRunner(cfg.name, runner, cfg.handler, logger, cfg.metrics, cfg.taskStateStore)
+	server := newServerWithRunner(cfg.name, runner, cfg.handler, logger, cfg.metrics, cfg.taskLifecycleHooks)
 	server.loggerCaller = cfg.loggerCaller
 	server.caller = captureCallerIfEnabled(cfg.loggerCaller)
 	return server, nil
 }
 
-func newServerWithRunner(name string, runner serverRunner, handler asynq.Handler, logger ContextLogger, metrics MetricsFunc, taskStateStore TaskStateStore) *Server {
+func newServerWithRunner(name string, runner serverRunner, handler asynq.Handler, logger ContextLogger, metrics MetricsFunc, taskLifecycleHooks []TaskLifecycleHook) *Server {
 	if strings.TrimSpace(name) == "" {
 		name = defaultServerName
 	}
 	return &Server{
-		name:             name,
-		server:           runner,
-		logger:           normalizeLogger(logger),
-		metrics:          metrics,
-		handler:          handler,
-		stopCh:           make(chan struct{}),
-		taskStateStore:   taskStateStore,
-		now:              time.Now,
-		taskIDFromCtx:    taskIDFromContext,
-		retryMetaFromCtx: retryMetaFromContext,
+		name:               name,
+		server:             runner,
+		logger:             normalizeLogger(logger),
+		metrics:            metrics,
+		handler:            handler,
+		stopCh:             make(chan struct{}),
+		taskLifecycleHooks: normalizeTaskLifecycleHooks(taskLifecycleHooks),
+		now:                time.Now,
+		taskIDFromCtx:      taskIDFromContext,
+		retryMetaFromCtx:   retryMetaFromContext,
+		tracer:             otel.Tracer("gitlab.fx696.com/trade/kit/asynqx"),
 	}
 }
 
@@ -229,21 +236,43 @@ func (s *Server) shutdown() {
 
 func (s *Server) wrapHandler(next asynq.Handler) asynq.Handler {
 	return asynq.HandlerFunc(func(ctx context.Context, task *asynq.Task) error {
-		taskID := s.taskIDFromCtx(ctx)
-		retried, maxRetry := s.retryMetaFromCtx(ctx)
+		processCtx, err := s.buildProcessContext(ctx, task)
+		if err != nil {
+			return fmt.Errorf("%w: %v", asynq.SkipRetry, err)
+		}
+
+		queue := queueFromContext(processCtx)
+		processCtx, span := s.tracer.Start(
+			processCtx,
+			"asynqx.process",
+			trace.WithSpanKind(trace.SpanKindConsumer),
+			trace.WithAttributes(
+				attribute.String("messaging.system", "asynq"),
+				attribute.String("messaging.destination", queue),
+				attribute.String("messaging.operation", "process"),
+				attribute.String("messaging.message.type", task.Type()),
+			),
+		)
+		defer span.End()
+
+		taskID := s.taskIDFromCtx(processCtx)
+		retried, maxRetry := s.retryMetaFromCtx(processCtx)
+		if taskID != "" {
+			span.SetAttributes(attribute.String("messaging.message.id", taskID))
+		}
 		if retried == 0 {
-			s.syncRunningState(ctx, task, taskID)
+			s.emitStartedHooks(processCtx, task, taskID)
 		}
 
 		startAt := time.Now()
-		err := next.ProcessTask(ctx, task)
+		err = next.ProcessTask(processCtx, task)
 		duration := time.Since(startAt)
 
 		fields := LogFields{
 			Component:   componentServer,
 			Operation:   OperationProcess,
 			TaskType:    task.Type(),
-			Queue:       queueFromContext(ctx),
+			Queue:       queue,
 			TaskID:      taskID,
 			Duration:    duration.Milliseconds(),
 			PayloadSize: len(task.Payload()),
@@ -253,83 +282,87 @@ func (s *Server) wrapHandler(next asynq.Handler) asynq.Handler {
 
 		if err != nil {
 			fields.Error = err.Error()
-			s.logger.Log(ctx, loglevel.Error, MsgTaskProcessFailed, withRuntimeFields(ctx, fields, s.caller, s.loggerCaller))
+			span.RecordError(err)
+			span.SetStatus(codes.Error, err.Error())
+			s.logger.Log(processCtx, loglevel.Error, MsgTaskProcessFailed, withRuntimeFields(processCtx, fields, s.caller, s.loggerCaller))
 		} else {
-			s.logger.Log(ctx, loglevel.Debug, MsgTaskProcessed, withRuntimeFields(ctx, fields, s.caller, s.loggerCaller))
+			span.SetStatus(codes.Ok, "")
+			s.logger.Log(processCtx, loglevel.Debug, MsgTaskProcessed, withRuntimeFields(processCtx, fields, s.caller, s.loggerCaller))
 		}
 
-		s.syncFinalState(ctx, task, taskID, retried, maxRetry, err)
-		callMetrics(s.metrics, ctx, OperationProcess, task.Type(), fields.Queue, duration, err)
+		s.emitFinalHooks(processCtx, task, taskID, retried, maxRetry, err)
+		callMetrics(s.metrics, processCtx, OperationProcess, task.Type(), fields.Queue, duration, err)
 		return err
 	})
 }
 
-func (s *Server) syncRunningState(ctx context.Context, task *asynq.Task, taskID string) {
-	if s.taskStateStore == nil || task == nil {
-		return
+func (s *Server) buildProcessContext(ctx context.Context, task *asynq.Task) (context.Context, error) {
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	taskID = strings.TrimSpace(taskID)
-	if taskID == "" {
-		return
+	if task == nil {
+		return nil, ErrNilTask
 	}
-	if err := s.taskStateStore.MarkRunning(ctx, MarkRunningInput{
-		TaskID:    taskID,
-		RunningAt: s.now(),
-	}); err != nil {
-		s.logger.Log(ctx, loglevel.Error, MsgTaskStateSyncFail, withRuntimeFields(ctx, LogFields{
-			Component: componentServer,
-			Operation: "mark_running",
-			TaskType:  task.Type(),
-			Queue:     queueFromContext(ctx),
-			TaskID:    taskID,
-			State:     string(TaskStateRunning),
-			Error:     err.Error(),
-		}, s.caller, s.loggerCaller))
-		return
+
+	_, meta, _, err := unwrapTaskPayload(task.Payload())
+	if err != nil {
+		return nil, err
 	}
-	s.logger.Log(ctx, loglevel.Debug, MsgTaskStateSyncOK, withRuntimeFields(ctx, LogFields{
-		Component: componentServer,
-		Operation: "mark_running",
-		TaskType:  task.Type(),
-		Queue:     queueFromContext(ctx),
-		TaskID:    taskID,
-		State:     string(TaskStateRunning),
-	}, s.caller, s.loggerCaller))
+	return restoreEnvelopeContext(ctx, meta), nil
 }
 
-func (s *Server) syncFinalState(ctx context.Context, task *asynq.Task, taskID string, retried, maxRetry int, processErr error) {
-	if s.taskStateStore == nil || task == nil {
+func (s *Server) emitStartedHooks(ctx context.Context, task *asynq.Task, taskID string) {
+	if len(s.taskLifecycleHooks) == 0 || task == nil {
+		return
+	}
+	event := TaskStartedEvent{
+		TaskID:    strings.TrimSpace(taskID),
+		TaskType:  task.Type(),
+		Queue:     queueFromContext(ctx),
+		StartedAt: s.now(),
+		TaskRef:   taskRefPointerFromContext(ctx, TaskRefFromContext),
+	}
+	for _, hook := range s.taskLifecycleHooks {
+		err := hook.OnStarted(ctx, event)
+		logTaskLifecycleHookResult(ctx, s.logger, s.caller, s.loggerCaller, LogFields{
+			Component: componentServer,
+			Operation: "hook_started",
+			TaskType:  event.TaskType,
+			Queue:     event.Queue,
+			TaskID:    event.TaskID,
+			State:     string(TaskLifecycleStarted),
+		}, hook, err)
+	}
+}
+
+func (s *Server) emitFinalHooks(ctx context.Context, task *asynq.Task, taskID string, retried, maxRetry int, processErr error) {
+	if len(s.taskLifecycleHooks) == 0 || task == nil {
 		return
 	}
 	taskID = strings.TrimSpace(taskID)
-	if taskID == "" {
-		return
-	}
-
+	queue := queueFromContext(ctx)
+	taskRef := taskRefPointerFromContext(ctx, TaskRefFromContext)
 	if processErr == nil {
-		if err := s.taskStateStore.MarkSuccess(ctx, MarkSuccessInput{
+		event := TaskSucceededEvent{
 			TaskID:     taskID,
+			TaskType:   task.Type(),
+			Queue:      queue,
 			FinishedAt: s.now(),
-		}); err != nil {
-			s.logger.Log(ctx, loglevel.Error, MsgTaskStateSyncFail, withRuntimeFields(ctx, LogFields{
-				Component: componentServer,
-				Operation: "mark_success",
-				TaskType:  task.Type(),
-				Queue:     queueFromContext(ctx),
-				TaskID:    taskID,
-				State:     string(TaskStateSuccess),
-				Error:     err.Error(),
-			}, s.caller, s.loggerCaller))
-			return
+			RetryCount: retried,
+			MaxRetry:   maxRetry,
+			TaskRef:    taskRef,
 		}
-		s.logger.Log(ctx, loglevel.Debug, MsgTaskStateSyncOK, withRuntimeFields(ctx, LogFields{
-			Component: componentServer,
-			Operation: "mark_success",
-			TaskType:  task.Type(),
-			Queue:     queueFromContext(ctx),
-			TaskID:    taskID,
-			State:     string(TaskStateSuccess),
-		}, s.caller, s.loggerCaller))
+		for _, hook := range s.taskLifecycleHooks {
+			err := hook.OnSucceeded(ctx, event)
+			logTaskLifecycleHookResult(ctx, s.logger, s.caller, s.loggerCaller, LogFields{
+				Component: componentServer,
+				Operation: "hook_succeeded",
+				TaskType:  event.TaskType,
+				Queue:     event.Queue,
+				TaskID:    taskID,
+				State:     string(TaskLifecycleSucceeded),
+			}, hook, err)
+		}
 		return
 	}
 
@@ -337,30 +370,27 @@ func (s *Server) syncFinalState(ctx context.Context, task *asynq.Task, taskID st
 		return
 	}
 
-	if err := s.taskStateStore.MarkFailed(ctx, MarkFailedInput{
+	event := TaskFailedEvent{
 		TaskID:     taskID,
-		LastError:  processErr.Error(),
+		TaskType:   task.Type(),
+		Queue:      queue,
 		FinishedAt: s.now(),
-	}); err != nil {
-		s.logger.Log(ctx, loglevel.Error, MsgTaskStateSyncFail, withRuntimeFields(ctx, LogFields{
-			Component: componentServer,
-			Operation: "mark_failed",
-			TaskType:  task.Type(),
-			Queue:     queueFromContext(ctx),
-			TaskID:    taskID,
-			State:     string(TaskStateFailed),
-			Error:     err.Error(),
-		}, s.caller, s.loggerCaller))
-		return
+		RetryCount: retried,
+		MaxRetry:   maxRetry,
+		TaskRef:    taskRef,
+		Err:        processErr,
 	}
-	s.logger.Log(ctx, loglevel.Debug, MsgTaskStateSyncOK, withRuntimeFields(ctx, LogFields{
-		Component: componentServer,
-		Operation: "mark_failed",
-		TaskType:  task.Type(),
-		Queue:     queueFromContext(ctx),
-		TaskID:    taskID,
-		State:     string(TaskStateFailed),
-	}, s.caller, s.loggerCaller))
+	for _, hook := range s.taskLifecycleHooks {
+		err := hook.OnFailed(ctx, event)
+		logTaskLifecycleHookResult(ctx, s.logger, s.caller, s.loggerCaller, LogFields{
+			Component: componentServer,
+			Operation: "hook_failed",
+			TaskType:  event.TaskType,
+			Queue:     event.Queue,
+			TaskID:    taskID,
+			State:     string(TaskLifecycleFailed),
+		}, hook, err)
+	}
 }
 
 func isFinalFailure(err error, retried int, maxRetry int) bool {
