@@ -10,9 +10,10 @@ import (
 // Response 是标准的 API 响应体格式。
 // TraceID 不放入响应体，建议通过 HTTP 响应头（如 X-Trace-ID）传递。
 type Response[T any] struct {
-	Code apperr.Code `json:"code"`
-	Msg  string      `json:"msg"`
-	Data T           `json:"data,omitempty"`
+	Code    apperr.Code `json:"code"`
+	Msg     string      `json:"msg"`
+	Data    T           `json:"data,omitempty"`
+	Succeed bool        `json:"succeed"`
 }
 
 // Result 结合特定的 renderer 实例渲染最终的响应结果。
@@ -25,9 +26,10 @@ func Result[T any](r *Renderer, ctx context.Context, data T, err error) (int, *R
 	if err == nil {
 		status := http.StatusOK
 		resp := &Response[T]{
-			Code: 0,
-			Msg:  r.successMsg,
-			Data: data,
+			Code:    0,
+			Msg:     r.successMsg,
+			Data:    data,
+			Succeed: true,
 		}
 		r.log(ctx, LogEvent{
 			Err:        nil,
