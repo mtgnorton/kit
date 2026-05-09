@@ -61,6 +61,46 @@ func TestRendererResultSuccessCustomMsg(t *testing.T) {
 	}
 }
 
+func TestRendererResultSuccessCustomCode(t *testing.T) {
+	const successCode apperr.Code = 200
+
+	var logged int32
+	var event LogEvent
+	var metricCode apperr.Code
+	var metricStatus int
+	var metricErr error
+
+	r := NewRenderer(
+		WithSuccessCode(successCode),
+		WithLogger(func(_ context.Context, e LogEvent) {
+			atomic.AddInt32(&logged, 1)
+			event = e
+		}),
+		WithMetrics(func(_ context.Context, code apperr.Code, httpStatus int, err error) {
+			metricCode = code
+			metricStatus = httpStatus
+			metricErr = err
+		}),
+	)
+
+	status, resp := Result(r, context.Background(), "ok", nil)
+	if status != http.StatusOK {
+		t.Fatalf("status = %d, want %d", status, http.StatusOK)
+	}
+	if resp.Code != successCode {
+		t.Fatalf("code = %d, want %d", resp.Code, successCode)
+	}
+	if atomic.LoadInt32(&logged) != 1 {
+		t.Fatalf("success response should be logged once")
+	}
+	if event.Code != successCode {
+		t.Fatalf("event code = %d, want %d", event.Code, successCode)
+	}
+	if metricCode != successCode || metricStatus != http.StatusOK || metricErr != nil {
+		t.Fatalf("unexpected metric: code=%d status=%d err=%v", metricCode, metricStatus, metricErr)
+	}
+}
+
 func TestRendererUsesCatalogForBusinessError(t *testing.T) {
 	var logged int32
 

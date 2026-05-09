@@ -26,7 +26,7 @@ func Result[T any](r *Renderer, ctx context.Context, data T, err error) (int, *R
 	if err == nil {
 		status := http.StatusOK
 		resp := &Response[T]{
-			Code:    0,
+			Code:    r.successCode,
 			Msg:     r.successMsg,
 			Data:    data,
 			Succeed: true,
@@ -40,7 +40,7 @@ func Result[T any](r *Renderer, ctx context.Context, data T, err error) (int, *R
 			System:     false,
 			Unknown:    false,
 		})
-		r.recordMetrics(ctx, 0, status, nil)
+		r.recordMetrics(ctx, r.successCode, status, nil)
 		return status, resp
 	}
 
