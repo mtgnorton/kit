@@ -28,13 +28,14 @@ type (
 	TranslateFunc func(ctx context.Context, key string, args ...any) string
 
 	// MetricsFunc 记录 API 响应指标。
-	// code: 业务错误码 (0 = 成功); httpStatus: HTTP 状态码; err: 原始错误 (成功时为 nil)。
+	// code: 响应业务码；httpStatus: HTTP 状态码; err: 原始错误 (成功时为 nil)。
 	MetricsFunc func(ctx context.Context, code apperr.Code, httpStatus int, err error)
 )
 
 const (
 	defaultUnknownMsg        = "server internal error"
 	defaultUnknownHTTPStatus = 500
+	defaultSuccessCode       = 0
 	defaultSuccessMsg        = "success"
 )
 
@@ -53,6 +54,7 @@ type Renderer struct {
 	unknownCode       apperr.Code
 	unknownMsg        string
 	unknownHTTPStatus int
+	successCode       apperr.Code
 	successMsg        string
 }
 
@@ -66,6 +68,7 @@ func NewRenderer(opts ...RendererOption) *Renderer {
 		unknownCode:       CodeInternal,
 		unknownMsg:        defaultUnknownMsg,
 		unknownHTTPStatus: defaultUnknownHTTPStatus,
+		successCode:       defaultSuccessCode,
 		successMsg:        defaultSuccessMsg,
 	}
 
@@ -124,6 +127,12 @@ func WithSuccessMsg(msg string) RendererOption {
 		if msg != "" {
 			r.successMsg = msg
 		}
+	}
+}
+
+func WithSuccessCode(code apperr.Code) RendererOption {
+	return func(r *Renderer) {
+		r.successCode = code
 	}
 }
 
